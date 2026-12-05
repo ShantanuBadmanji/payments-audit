@@ -29,7 +29,8 @@ The API checks for this on startup.
 Optional:
 
 ```sh
-make seed                            # org "Demo Café" with owner/manager/cashier/auditor @demo.pams.local
+make seed                            # org "Demo Café": owner/manager/cashier/auditor @demo.pams.local,
+                                     # plus sample items and customers
 make superadmin EMAIL=ops@example.com
 ```
 
@@ -69,3 +70,16 @@ cookies. Logout and disabling a user take effect immediately.
 | POST | `/api/v1/auth/logout` | revokes the session |
 | GET | `/api/v1/me` | user, org, effective permissions, `isOwner` |
 | GET | `/api/v1/permissions` | permission catalog |
+| GET | `/api/v1/customers?search=&after=&limit=` | `customers:read`. Without `search`: pages by slug (`nextCursor`). With it: word-prefix match on name/slug, then customers associated with a match |
+| POST | `/api/v1/customers` | `customers:create`. `{displayName, slug?, tags?, associationIds?}`. Omitted slug: server picks a free one (`-2`, `-3`…). Taken slug: 409 with `details.suggestion` |
+| GET | `/api/v1/customers/{id}` | `customers:read` |
+| PATCH | `/api/v1/customers/{id}` | `customers:update`. A rename re-derives the slug and refreshes association snapshots |
+| GET | `/api/v1/items?search=&group=&tag=&after=&limit=` | `items:read` |
+| GET | `/api/v1/items/facets` | `items:read`. Groups and tags in use, with counts |
+| POST | `/api/v1/items` | `items:write`. `{name, price, group, tags?}`; price in minor units; slug always from the name, so names are unique ignoring case/punctuation |
+| GET / PATCH | `/api/v1/items/{id}` | `items:read` / `items:write` |
+| DELETE | `/api/v1/items/{id}` | `items:delete`. Hard delete; transactions keep their own snapshot |
+
+Every create, update and delete of a customer or item writes an `audit_logs`
+entry (with before/after documents) in the same transaction as the change.
+Another org's ids behave exactly like missing ones (404).

@@ -34,18 +34,24 @@ func mapErr(err error) error {
 }
 
 type Store struct {
-	Orgs     *OrgStore
-	Users    *UserStore
-	Roles    *RoleStore
-	Sessions *SessionStore
+	Orgs      *OrgStore
+	Users     *UserStore
+	Roles     *RoleStore
+	Sessions  *SessionStore
+	Customers *CustomerStore
+	Items     *ItemStore
+	Audit     *AuditStore
 }
 
 func New(d *db.DB) *Store {
 	return &Store{
-		Orgs:     &OrgStore{c: d.Coll(db.CollOrgs)},
-		Users:    &UserStore{c: d.Coll(db.CollUsers)},
-		Roles:    &RoleStore{c: d.Coll(db.CollRoles)},
-		Sessions: &SessionStore{c: d.Coll(db.CollSessions)},
+		Orgs:      &OrgStore{c: d.Coll(db.CollOrgs)},
+		Users:     &UserStore{c: d.Coll(db.CollUsers)},
+		Roles:     &RoleStore{c: d.Coll(db.CollRoles)},
+		Sessions:  &SessionStore{c: d.Coll(db.CollSessions)},
+		Customers: &CustomerStore{c: d.Coll(db.CollCustomers)},
+		Items:     &ItemStore{c: d.Coll(db.CollItems)},
+		Audit:     &AuditStore{c: d.Coll(db.CollAuditLogs)},
 	}
 }
 

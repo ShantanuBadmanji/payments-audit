@@ -22,8 +22,9 @@ import (
 const maxBodyBytes = 1 << 20 // 1 MiB
 
 type errorBody struct {
-	Error  string            `json:"error"`
-	Fields map[string]string `json:"fields,omitempty"`
+	Error   string            `json:"error"`
+	Fields  map[string]string `json:"fields,omitempty"`
+	Details map[string]any    `json:"details,omitempty"`
 }
 
 func JSON(w http.ResponseWriter, status int, v any) {
@@ -46,7 +47,7 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 		if ae.Status >= 500 {
 			logServerError(r, err)
 		}
-		JSON(w, ae.Status, errorBody{Error: ae.Message, Fields: ae.Fields})
+		JSON(w, ae.Status, errorBody{Error: ae.Message, Fields: ae.Fields, Details: ae.Details})
 		return
 	}
 	logServerError(r, err)
@@ -121,6 +122,10 @@ func newValidator() *validator.Validate {
 	must(v.RegisterValidation("iana_tz", func(fl validator.FieldLevel) bool {
 		return utils.ValidTimezone(fl.Field().String())
 	}))
+	must(v.RegisterValidation("slug", func(fl validator.FieldLevel) bool {
+		s := fl.Field().String()
+		return s != "" && utils.Kebab(s) == s
+	}))
 	must(v.RegisterValidation("objectid", func(fl validator.FieldLevel) bool {
 		s := fl.Field().String()
 		if len(s) != 24 {
@@ -171,6 +176,9 @@ func message(fe validator.FieldError) string {
 	case "email":
 		return "must be a valid email address"
 	case "min":
+		if fe.Kind() == reflect.String && fe.Param() == "1" {
+			return "must not be empty"
+		}
 		if fe.Kind() == reflect.String {
 			return fmt.Sprintf("must be at least %s characters", fe.Param())
 		}
@@ -198,6 +206,8 @@ func message(fe validator.FieldError) string {
 		return "must be an IANA timezone such as Asia/Kolkata"
 	case "objectid":
 		return "must be a valid id"
+	case "slug":
+		return "must contain letters or digits (lowercase, words separated by hyphens)"
 	case "len":
 		return "must be exactly " + fe.Param() + " characters"
 	default:

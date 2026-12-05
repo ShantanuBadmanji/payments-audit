@@ -52,3 +52,56 @@ export interface Profile {
   isOwner: boolean;
   superAdmin: boolean;
 }
+
+/** Snapshot of another customer, embedded in associations. */
+export interface CustomerRef {
+  id: string;
+  displayName: string;
+  slug: string;
+}
+
+export interface Customer {
+  id: string;
+  orgId: string;
+  displayName: string;
+  slug: string;
+  associations: CustomerRef[];
+  tags: string[];
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/** Price is in the org currency's minor unit (cents for USD). */
+export interface Item {
+  id: string;
+  orgId: string;
+  name: string;
+  slug: string;
+  price: number;
+  group: string;
+  tags: string[];
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/** List response. Pass nextCursor back as `after` for the next page. */
+export interface Page<T> {
+  items: T[];
+  nextCursor?: string;
+  /** A search stopped at its result limit. */
+  truncated?: boolean;
+}
+
+export interface Facet {
+  name: string;
+  count: number;
+}
+
+export interface ItemFacets {
+  groups: Facet[];
+  tags: Facet[];
+}

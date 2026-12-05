@@ -25,11 +25,13 @@ func (okPinger) Ping(context.Context) error { return nil }
 func newTestRouter() http.Handler {
 	tokens := auth.NewTokenIssuer([]byte(strings.Repeat("k", 32)), time.Minute)
 	return New(Deps{
-		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		DB:       okPinger{},
-		Tokens:   tokens,
-		Resolver: authz.NewResolver(store.AuthzLoader{}, time.Minute),
-		Auth:     &handlers.Auth{},
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DB:        okPinger{},
+		Tokens:    tokens,
+		Resolver:  authz.NewResolver(store.AuthzLoader{}, time.Minute),
+		Auth:      &handlers.Auth{},
+		Customers: &handlers.Customers{},
+		Items:     &handlers.Items{},
 	})
 }
 
@@ -45,6 +47,8 @@ func TestRouterBasics(t *testing.T) {
 		{"unknown endpoint", "GET", "/api/v1/nope", "", "", 404},
 		{"form post rejected", "POST", "/api/v1/auth/login", "application/x-www-form-urlencoded", "email=a", 415},
 		{"bad token", "GET", "/api/v1/me", "", "", 401},
+		{"customers unauthenticated", "GET", "/api/v1/customers", "", "", 401},
+		{"items unauthenticated", "DELETE", "/api/v1/items/0123456789abcdef01234567", "", "", 401},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))

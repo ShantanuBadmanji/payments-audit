@@ -13,6 +13,9 @@ type Error struct {
 	Status  int
 	Message string
 	Fields  map[string]string
+	// Details carries extra machine-readable hints, e.g. a free slug to
+	// suggest after a conflict. Rendered as "details".
+	Details map[string]any
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -28,6 +31,24 @@ func Conflict(msg string) *Error     { return New(http.StatusConflict, msg) }
 // Invalid is a 400 with per-field messages (keys are JSON field names).
 func Invalid(fields map[string]string) *Error {
 	return &Error{Status: http.StatusBadRequest, Message: "validation failed", Fields: fields}
+}
+
+// WithField returns e with a per-field message added.
+func (e *Error) WithField(field, msg string) *Error {
+	if e.Fields == nil {
+		e.Fields = map[string]string{}
+	}
+	e.Fields[field] = msg
+	return e
+}
+
+// WithDetail returns e with a detail added.
+func (e *Error) WithDetail(key string, v any) *Error {
+	if e.Details == nil {
+		e.Details = map[string]any{}
+	}
+	e.Details[key] = v
+	return e
 }
 
 // As returns the *Error in err's chain, if any.

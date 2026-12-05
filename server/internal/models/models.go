@@ -75,3 +75,76 @@ type Session struct {
 	UserAgent     string    `bson:"userAgent,omitempty"`
 	IP            string    `bson:"ip,omitempty"`
 }
+
+// CustomerRef is a snapshot of a customer embedded in another document
+// (associations now, transactions later). Association snapshots are refreshed
+// when the referenced customer is renamed.
+type CustomerRef struct {
+	ID          ID     `bson:"_id" json:"id"`
+	OrgID       ID     `bson:"orgId" json:"-"`
+	DisplayName string `bson:"displayName" json:"displayName"`
+	Slug        string `bson:"slug" json:"slug"`
+}
+
+// Customer is a payer. Slug is unique per org and editable; NameKey is the
+// kebab-cased display name so search still finds a customer by name after
+// its slug was changed to something else.
+type Customer struct {
+	ID           ID            `bson:"_id" json:"id"`
+	OrgID        ID            `bson:"orgId" json:"orgId"`
+	DisplayName  string        `bson:"displayName" json:"displayName"`
+	Slug         string        `bson:"slug" json:"slug"`
+	NameKey      string        `bson:"nameKey" json:"-"`
+	Associations []CustomerRef `bson:"associations" json:"associations"`
+	Tags         []string      `bson:"tags" json:"tags"`
+	CreatedAt    time.Time     `bson:"createdAt" json:"createdAt"`
+	CreatedBy    ID            `bson:"createdBy" json:"createdBy"`
+	UpdatedAt    time.Time     `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy    ID            `bson:"updatedBy" json:"updatedBy"`
+}
+
+func (c *Customer) Ref() CustomerRef {
+	return CustomerRef{ID: c.ID, OrgID: c.OrgID, DisplayName: c.DisplayName, Slug: c.Slug}
+}
+
+// Item is a product or service. Price is in the org currency's minor unit.
+// Slug is always derived from Name, which makes names unique per org
+// regardless of case and punctuation.
+type Item struct {
+	ID        ID        `bson:"_id" json:"id"`
+	OrgID     ID        `bson:"orgId" json:"orgId"`
+	Name      string    `bson:"name" json:"name"`
+	Slug      string    `bson:"slug" json:"slug"`
+	Price     int64     `bson:"price" json:"price"`
+	Group     string    `bson:"group" json:"group"`
+	Tags      []string  `bson:"tags" json:"tags"`
+	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
+	CreatedBy ID        `bson:"createdBy" json:"createdBy"`
+	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy ID        `bson:"updatedBy" json:"updatedBy"`
+}
+
+const (
+	AuditCreate = "create"
+	AuditUpdate = "update"
+	AuditDelete = "delete"
+
+	EntityCustomer = "customer"
+	EntityItem     = "item"
+)
+
+// AuditLog is an append-only record of a change, written in the same
+// transaction as the change itself. Before/After hold full document
+// snapshots (Before is empty for creates, After for deletes).
+type AuditLog struct {
+	ID       ID        `bson:"_id" json:"id"`
+	OrgID    ID        `bson:"orgId" json:"orgId"`
+	ActorID  ID        `bson:"actorId" json:"actorId"`
+	Action   string    `bson:"action" json:"action"`
+	Entity   string    `bson:"entity" json:"entity"`
+	EntityID ID        `bson:"entityId" json:"entityId"`
+	Summary  string    `bson:"summary" json:"summary"`
+	At       time.Time `bson:"at" json:"at"`
+	Before   any       `bson:"before,omitempty" json:"before,omitempty"`
+	After    any       `bson:"after,omitempty" json:"after,omitempty"`
+}

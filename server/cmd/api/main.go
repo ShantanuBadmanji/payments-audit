@@ -71,6 +71,8 @@ func run() error {
 		Tokens:     tokens,
 		Resolver:   resolver,
 		Auth:       &handlers.Auth{Svc: authSvc, Cookies: auth.CookieConfig{Secure: cfg.CookieSecure}},
+		Customers:  &handlers.Customers{Svc: services.NewCustomerService(d, st)},
+		Items:      &handlers.Items{Svc: services.NewItemService(d, st)},
 	})
 
 	srv := &http.Server{

@@ -120,3 +120,52 @@ func TestLoadTimezoneRejectsLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateSlug(t *testing.T) {
+	cases := []struct {
+		in   string
+		max  int
+		want string
+	}{
+		{"short", 10, "short"},
+		{"alice-smith", 6, "alice"},   // cut lands after "alice-": hyphen dropped
+		{"alice-smith", 7, "alice-s"}, // cut mid-word is fine
+		{"café-bar", 4, "caf"},        // never splits the two-byte é
+		{"ab", 0, ""},
+	}
+	for _, c := range cases {
+		if got := TruncateSlug(c.in, c.max); got != c.want {
+			t.Errorf("TruncateSlug(%q, %d) = %q, want %q", c.in, c.max, got, c.want)
+		}
+	}
+}
+
+func TestNextSlug(t *testing.T) {
+	cases := []struct {
+		base  string
+		taken []string
+		want  string
+	}{
+		{"bob", nil, "bob"},
+		{"bob", []string{"bob-2"}, "bob"},
+		{"bob", []string{"bob"}, "bob-2"},
+		{"bob", []string{"bob", "bob-2", "bob-4"}, "bob-3"},
+	}
+	for _, c := range cases {
+		if got := NextSlug(c.base, c.taken); got != c.want {
+			t.Errorf("NextSlug(%q, %v) = %q, want %q", c.base, c.taken, got, c.want)
+		}
+	}
+}
+
+func TestSearchTokens(t *testing.T) {
+	if got := SearchTokens("  Alice  SMI!"); !slices.Equal(got, []string{"alice", "smi"}) {
+		t.Errorf("got %v", got)
+	}
+	if got := SearchTokens(" !! "); got != nil {
+		t.Errorf("punctuation-only query should give no tokens, got %v", got)
+	}
+	if got := SearchTokens("a b c d e f g h"); len(got) != maxSearchTokens {
+		t.Errorf("tokens not capped: %v", got)
+	}
+}

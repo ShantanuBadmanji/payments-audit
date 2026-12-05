@@ -39,8 +39,15 @@ describe('routing and access', () => {
   });
 
   it('lets permitted users into a section', async () => {
+    mockFetch({ 'GET /customers': () => ({ status: 200, body: { items: [] } }) });
     renderApp(<App />, { route: '/customers', profile: cashier });
     expect(await screen.findByRole('heading', { name: 'Customers' })).toBeInTheDocument();
+    expect(await screen.findByText('No customers yet.')).toBeInTheDocument();
+  });
+
+  it('shows a notice for sections that are not built yet', async () => {
+    renderApp(<App />, { route: '/counter', profile: cashier });
+    expect(await screen.findByText(/build phase 3/)).toBeInTheDocument();
   });
 
   it('keeps super admins out of tenant pages', async () => {
@@ -72,7 +79,10 @@ describe('login', () => {
   });
 
   it('signs in and returns to the page the user wanted', async () => {
-    mockFetch({ 'POST /auth/login': () => ({ status: 200, body: cashier }) });
+    mockFetch({
+      'POST /auth/login': () => ({ status: 200, body: cashier }),
+      'GET /customers': () => ({ status: 200, body: { items: [] } }),
+    });
     renderApp(<App />, { route: '/customers' });
     await userEvent.type(await screen.findByLabelText(/Email/), 'cass@example.com');
     await userEvent.type(screen.getByLabelText(/Password/), 'correct-password');
@@ -83,7 +93,10 @@ describe('login', () => {
 
 describe('sign out', () => {
   it('returns to the login page', async () => {
-    const fetchMock = mockFetch({ 'POST /auth/logout': () => ({ status: 204 }) });
+    const fetchMock = mockFetch({
+      'POST /auth/logout': () => ({ status: 204 }),
+      'GET /customers': () => ({ status: 200, body: { items: [] } }),
+    });
     renderApp(<App />, { route: '/customers', profile: cashier });
     await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }));

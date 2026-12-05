@@ -50,3 +50,11 @@ export function fromMinor(minor: number, currency: string): string {
   const abs = String(Math.abs(minor)).padStart(digits + 1, '0');
   return `${sign}${abs.slice(0, -digits)}.${abs.slice(-digits)}`;
 }
+
+/** The currency's symbol in the user's locale, e.g. "$" or "₹". */
+export function currencySymbol(currency: string, locale?: string): string {
+  const part = new Intl.NumberFormat(locale, { style: 'currency', currency })
+    .formatToParts(0)
+    .find((p) => p.type === 'currency');
+  return part?.value ?? currency;
+}

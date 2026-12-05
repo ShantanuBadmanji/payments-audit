@@ -29,6 +29,8 @@ type Deps struct {
 	Tokens     *auth.TokenIssuer
 	Resolver   *authz.Resolver
 	Auth       *handlers.Auth
+	Customers  *handlers.Customers
+	Items      *handlers.Items
 }
 
 func New(d Deps) http.Handler {
@@ -76,7 +78,23 @@ func New(d Deps) http.Handler {
 			// Tenant routes (org users only; super admins are excluded).
 			r.Group(func(r chi.Router) {
 				r.Use(authz.RequireTenant)
-				// Phase 2+: customers, items, transactions, reports, ...
+				custRead, custCreate, custUpdate := authz.Require(authz.CustomersRead), authz.Require(authz.CustomersCreate), authz.Require(authz.CustomersUpdate)
+				r.Route("/customers", func(r chi.Router) {
+					r.With(custRead).Get("/", d.Customers.List)
+					r.With(custCreate).Post("/", d.Customers.Create)
+					r.With(custRead).Get("/{id}", d.Customers.Get)
+					r.With(custUpdate).Patch("/{id}", d.Customers.Update)
+				})
+				itemsRead, itemsWrite, itemsDelete := authz.Require(authz.ItemsRead), authz.Require(authz.ItemsWrite), authz.Require(authz.ItemsDelete)
+				r.Route("/items", func(r chi.Router) {
+					r.With(itemsRead).Get("/", d.Items.List)
+					r.With(itemsWrite).Post("/", d.Items.Create)
+					r.With(itemsRead).Get("/facets", d.Items.Facets)
+					r.With(itemsRead).Get("/{id}", d.Items.Get)
+					r.With(itemsWrite).Patch("/{id}", d.Items.Update)
+					r.With(itemsDelete).Delete("/{id}", d.Items.Delete)
+				})
+				// Phase 3+: transactions, reports, ...
 			})
 
 			// Platform routes (super admins only).

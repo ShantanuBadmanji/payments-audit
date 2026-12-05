@@ -50,20 +50,32 @@ func (c apiClient) do(method, path, body string, cookies map[string]string) resp
 	return out
 }
 
-func newIntegrationRouter(t *testing.T) http.Handler {
+// testEnv is a router backed by a throwaway database, plus direct store
+// access for setup and assertions that the API doesn't expose yet.
+type testEnv struct {
+	c  apiClient
+	st *store.Store
+}
+
+func newIntegrationEnv(t *testing.T) testEnv {
 	d := testutil.MongoDB(t)
 	st := store.New(d)
 	tokens := auth.NewTokenIssuer([]byte(strings.Repeat("k", 32)), 15*time.Minute)
 	res := authz.NewResolver(store.AuthzLoader{S: st}, 30*time.Second)
 	svc := services.NewAuthService(d, st, tokens, time.Hour, res)
-	return New(Deps{
-		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		DB:       d,
-		Tokens:   tokens,
-		Resolver: res,
-		Auth:     &handlers.Auth{Svc: svc, Cookies: auth.CookieConfig{}},
+	h := New(Deps{
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DB:        d,
+		Tokens:    tokens,
+		Resolver:  res,
+		Auth:      &handlers.Auth{Svc: svc, Cookies: auth.CookieConfig{}},
+		Customers: &handlers.Customers{Svc: services.NewCustomerService(d, st)},
+		Items:     &handlers.Items{Svc: services.NewItemService(d, st)},
 	})
+	return testEnv{c: apiClient{t: t, h: h}, st: st}
 }
+
+func newIntegrationRouter(t *testing.T) http.Handler { return newIntegrationEnv(t).c.h }
 
 const signupBody = `{"orgName":"Test Café","currency":"usd","timezone":"Asia/Kolkata",
 	"displayName":"Owner One","email":"Owner@Example.com","password":"supersecret1"}`

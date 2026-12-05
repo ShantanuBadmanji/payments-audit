@@ -3,8 +3,10 @@
 package utils
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
@@ -63,3 +65,57 @@ func NormalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(
 // CollapseSpaces trims s and collapses internal whitespace runs to one space.
 // Used for display names.
 func CollapseSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// MaxSlugLen bounds slugs in bytes. Derived slugs are cut to MaxSlugBase so
+// a "-N" suffix always fits.
+const (
+	MaxSlugLen  = 120
+	MaxSlugBase = 110
+)
+
+// TruncateSlug cuts a kebab-case slug to at most max bytes without splitting
+// a character, then drops any trailing hyphen.
+func TruncateSlug(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimRight(s[:cut], "-")
+}
+
+// NextSlug returns base if it is not in taken, otherwise the first free
+// "base-N" for N >= 2.
+func NextSlug(base string, taken []string) string {
+	used := make(map[string]struct{}, len(taken))
+	for _, t := range taken {
+		used[t] = struct{}{}
+	}
+	if _, ok := used[base]; !ok {
+		return base
+	}
+	for n := 2; ; n++ {
+		cand := base + "-" + strconv.Itoa(n)
+		if _, ok := used[cand]; !ok {
+			return cand
+		}
+	}
+}
+
+// SearchTokens splits a free-text query into kebab-case words, e.g.
+// "  Alice  SMI" -> ["alice", "smi"]. At most maxSearchTokens are kept.
+func SearchTokens(q string) []string {
+	k := Kebab(q)
+	if k == "" {
+		return nil
+	}
+	parts := strings.Split(k, "-")
+	if len(parts) > maxSearchTokens {
+		parts = parts[:maxSearchTokens]
+	}
+	return parts
+}
+
+const maxSearchTokens = 6

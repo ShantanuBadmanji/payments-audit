@@ -82,14 +82,15 @@ export const theme = createTheme({
   },
 });
 
-// Mantine's default error red (red.6) fails AA as text on white; use the
-// token's darker shade for error text and borders.
+// Mantine's default error red (red.6) and dimmed gray fail AA as text on
+// white; use the tokens' darker shades.
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {},
   light: {
     '--mantine-color-error': 'var(--color-error-text)',
     '--mantine-color-body': 'var(--color-surface)',
     '--mantine-color-text': 'var(--color-text)',
+    '--mantine-color-dimmed': 'var(--color-text-muted)',
   },
   dark: {},
 });

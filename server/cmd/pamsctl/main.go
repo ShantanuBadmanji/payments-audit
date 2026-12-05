@@ -175,8 +175,49 @@ func seedDemo(ctx context.Context, args []string) error {
 			}
 			fmt.Printf("  %s (%s)\n", u.Email, s.role)
 		}
-		return nil
+		return seedCatalog(ctx, d, st, &authz.Principal{UserID: org.OwnerID, OrgID: org.ID})
 	})
+}
+
+// seedCatalog adds sample items and customers through the normal services,
+// so they get slugs, snapshots and audit entries like real data.
+func seedCatalog(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Principal) error {
+	items := services.NewItemService(d, st)
+	for _, it := range []struct {
+		name, group string
+		price       int64
+		tags        []string
+	}{
+		{"Espresso", "coffee", 300, []string{"hot", "caffeinated"}},
+		{"Cappuccino", "coffee", 450, []string{"hot", "caffeinated", "milk"}},
+		{"Iced Latte", "cold-drinks", 500, []string{"iced", "caffeinated", "milk"}},
+		{"Fresh Lime Soda", "cold-drinks", 250, []string{"iced"}},
+		{"Butter Croissant", "bakery", 350, []string{"breakfast"}},
+		{"Blueberry Muffin", "bakery", 300, []string{"breakfast"}},
+		{"Club Sandwich", "sandwiches", 850, []string{"lunch"}},
+		{"Paneer Wrap", "sandwiches", 700, []string{"lunch", "vegetarian"}},
+	} {
+		price := it.price
+		if _, err := items.Create(ctx, owner, services.ItemInput{Name: it.name, Price: &price, Group: it.group, Tags: it.tags}); err != nil {
+			return fmt.Errorf("item %s: %w", it.name, err)
+		}
+	}
+	customers := services.NewCustomerService(d, st)
+	bob, err := customers.Create(ctx, owner, services.CustomerInput{DisplayName: "Bob Smith", Tags: []string{"regular"}})
+	if err != nil {
+		return fmt.Errorf("customer: %w", err)
+	}
+	for _, c := range []services.CustomerInput{
+		{DisplayName: "Alice Smith", Tags: []string{"vip"}, AssociationIDs: []string{bob.ID.Hex()}},
+		{DisplayName: "Priya Patel"},
+		{DisplayName: "Walk-in"},
+	} {
+		if _, err := customers.Create(ctx, owner, c); err != nil {
+			return fmt.Errorf("customer %s: %w", c.DisplayName, err)
+		}
+	}
+	fmt.Println("  + 8 sample items, 4 sample customers")
+	return nil
 }
 
 type noopCache struct{}

@@ -10,17 +10,35 @@ export const API_BASE = '/api/v1';
 export class ApiError extends Error {
   readonly status: number;
   readonly fields: Record<string, string>;
+  /** Machine-readable hints, e.g. `suggestion` after a slug conflict. */
+  readonly details: Record<string, unknown>;
 
-  constructor(status: number, message: string, fields: Record<string, string> = {}) {
+  constructor(
+    status: number,
+    message: string,
+    fields: Record<string, string> = {},
+    details: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.fields = fields;
+    this.details = details;
   }
 }
 
 export function isApiError(e: unknown, status?: number): e is ApiError {
   return e instanceof ApiError && (status === undefined || e.status === status);
+}
+
+/** Builds "?a=1&b=2" from params, skipping undefined and empty values. */
+export function query(params: Record<string, string | number | undefined>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `?${s}` : '';
 }
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
@@ -52,14 +70,20 @@ function refreshSession(): Promise<boolean> {
 async function toApiError(res: Response): Promise<ApiError> {
   let message = res.statusText || `Request failed (${res.status})`;
   let fields: Record<string, string> = {};
+  let details: Record<string, unknown> = {};
   try {
-    const body = (await res.json()) as { error?: string; fields?: Record<string, string> };
+    const body = (await res.json()) as {
+      error?: string;
+      fields?: Record<string, string>;
+      details?: Record<string, unknown>;
+    };
     if (body.error) message = body.error;
     if (body.fields) fields = body.fields;
+    if (body.details) details = body.details;
   } catch {
     // Non-JSON error body (e.g. proxy error page); keep the status text.
   }
-  return new ApiError(res.status, message, fields);
+  return new ApiError(res.status, message, fields, details);
 }
 
 export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T> {

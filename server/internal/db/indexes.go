@@ -47,6 +47,7 @@ func indexSpecs() map[string][]mongo.IndexModel {
 		},
 		CollCustomers: {
 			uniqueIdx("org_slug_unique", bson.D{{Key: "orgId", Value: 1}, {Key: "slug", Value: 1}}),
+			idx("org_name_key", bson.D{{Key: "orgId", Value: 1}, {Key: "nameKey", Value: 1}}),
 			idx("org_assoc_slug", bson.D{{Key: "orgId", Value: 1}, {Key: "associations.slug", Value: 1}}),
 			idx("org_assoc_id", bson.D{{Key: "orgId", Value: 1}, {Key: "associations._id", Value: 1}}),
 		},
