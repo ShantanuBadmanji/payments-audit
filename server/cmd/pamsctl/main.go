@@ -1,0 +1,205 @@
+// Command pamsctl is the operator CLI: index setup, platform super admin
+// creation and demo data seeding. It talks to MongoDB directly and is never
+// exposed over HTTP.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+	_ "time/tzdata"
+
+	"github.com/joho/godotenv"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"golang.org/x/term"
+
+	"pams/internal/auth"
+	"pams/internal/authz"
+	"pams/internal/db"
+	"pams/internal/models"
+	"pams/internal/services"
+	"pams/internal/store"
+	"pams/internal/utils"
+)
+
+const usage = `pamsctl <command> [flags]
+
+Commands:
+  ensure-indexes                      create collections and indexes
+  create-superadmin -email E -name N  create a platform super admin
+  seed-demo                           create a demo org with one user per system role
+  purge-test-dbs                      empty leftover pams_test_* / pams_e2e_* databases
+
+Environment: MONGODB_URI (required), MONGODB_DB (default "pams").
+Passwords are read from PAMS_PASSWORD or prompted for.
+`
+
+func main() {
+	_ = godotenv.Load()
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	var err error
+	switch os.Args[1] {
+	case "ensure-indexes":
+		err = withDB(ctx, func(*db.DB) error { fmt.Println("collections and indexes are up to date"); return nil })
+	case "create-superadmin":
+		err = createSuperAdmin(ctx, os.Args[2:])
+	case "seed-demo":
+		err = seedDemo(ctx, os.Args[2:])
+	case "purge-test-dbs":
+		err = withDB(ctx, func(d *db.DB) error {
+			purged, err := db.PurgeThrowawayDBs(ctx, d.Client)
+			fmt.Printf("purged %d database(s): %v\n", len(purged), purged)
+			return err
+		})
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func withDB(ctx context.Context, fn func(*db.DB) error) error {
+	uri := os.Getenv("MONGODB_URI")
+	if uri == "" {
+		return errors.New("MONGODB_URI is not set")
+	}
+	name := os.Getenv("MONGODB_DB")
+	if name == "" {
+		name = "pams"
+	}
+	d, err := db.Connect(ctx, uri, name)
+	if err != nil {
+		return err
+	}
+	defer d.Close(context.Background())
+	if err := d.EnsureIndexes(ctx); err != nil {
+		return err
+	}
+	return fn(d)
+}
+
+func createSuperAdmin(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("create-superadmin", flag.ExitOnError)
+	email := fs.String("email", "", "login email (required)")
+	name := fs.String("name", "Platform Admin", "display name")
+	_ = fs.Parse(args)
+	if *email == "" {
+		return errors.New("-email is required")
+	}
+	pw, err := readPassword()
+	if err != nil {
+		return err
+	}
+	hash, err := auth.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	return withDB(ctx, func(d *db.DB) error {
+		now := time.Now().UTC()
+		u := &models.User{
+			ID: bson.NewObjectID(), Email: utils.NormalizeEmail(*email), PasswordHash: hash,
+			DisplayName: utils.CollapseSpaces(*name), SuperAdmin: true, RoleIDs: []models.ID{},
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if err := store.New(d).Users.Insert(ctx, u); err != nil {
+			if errors.Is(err, store.ErrDuplicate) {
+				return fmt.Errorf("a user with email %s already exists", u.Email)
+			}
+			return err
+		}
+		fmt.Printf("created super admin %s (%s)\n", u.Email, u.ID.Hex())
+		return nil
+	})
+}
+
+// seedDemo creates "Demo Café" via the normal signup path, then adds one
+// staff user per non-admin system role. All share the same password.
+func seedDemo(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("seed-demo", flag.ExitOnError)
+	domain := fs.String("domain", "demo.pams.local", "email domain for demo users")
+	_ = fs.Parse(args)
+	pw, err := readPassword()
+	if err != nil {
+		return err
+	}
+	return withDB(ctx, func(d *db.DB) error {
+		st := store.New(d)
+		// The token issuer is only used to mint a session we discard.
+		tokens := auth.NewTokenIssuer([]byte(strings.Repeat("x", 32)), time.Minute)
+		svc := services.NewAuthService(d, st, tokens, time.Minute, noopCache{})
+		res, err := svc.Signup(ctx, services.SignupInput{
+			OrgName: "Demo Café", Currency: "USD", Timezone: "Asia/Kolkata",
+			DisplayName: "Olivia Owner", Email: "owner@" + *domain, Password: pw,
+		}, services.ClientMeta{UserAgent: "pamsctl"})
+		if err != nil {
+			return fmt.Errorf("create demo org: %w", err)
+		}
+		org := res.Profile.Org
+		hash, err := auth.HashPassword(pw)
+		if err != nil {
+			return err
+		}
+		staff := []struct{ role, name, local string }{
+			{authz.RoleManager, "Manny Manager", "manager"},
+			{authz.RoleCashier, "Cass Cashier", "cashier"},
+			{authz.RoleAuditor, "Audrey Auditor", "auditor"},
+		}
+		now := time.Now().UTC()
+		fmt.Printf("org %q (%s)\n  owner@%s (Owner, Admin)\n", org.Name, org.ID.Hex(), *domain)
+		for _, s := range staff {
+			role, err := st.Roles.ByName(ctx, org.ID, s.role)
+			if err != nil {
+				return fmt.Errorf("find role %s: %w", s.role, err)
+			}
+			u := &models.User{
+				ID: bson.NewObjectID(), OrgID: org.ID, Email: s.local + "@" + *domain,
+				PasswordHash: hash, DisplayName: s.name, RoleIDs: []models.ID{role.ID},
+				CreatedAt: now, CreatedBy: org.OwnerID, UpdatedAt: now, UpdatedBy: org.OwnerID,
+			}
+			if err := st.Users.Insert(ctx, u); err != nil {
+				return fmt.Errorf("create %s: %w", u.Email, err)
+			}
+			fmt.Printf("  %s (%s)\n", u.Email, s.role)
+		}
+		return nil
+	})
+}
+
+type noopCache struct{}
+
+func (noopCache) InvalidateSession(models.ID) {}
+
+func readPassword() (string, error) {
+	if pw := os.Getenv("PAMS_PASSWORD"); pw != "" {
+		return pw, nil
+	}
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		fmt.Fprint(os.Stderr, "Password: ")
+		b, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", errors.New("no password given (set PAMS_PASSWORD or pipe it on stdin)")
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}

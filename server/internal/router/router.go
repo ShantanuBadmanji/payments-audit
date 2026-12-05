@@ -1,0 +1,90 @@
+// Package router wires middleware and routes.
+package router
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/httprate"
+
+	"pams/internal/apperr"
+	"pams/internal/auth"
+	"pams/internal/authz"
+	"pams/internal/handlers"
+	"pams/internal/httpx"
+)
+
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
+type Deps struct {
+	Log        *slog.Logger
+	TrustProxy bool
+	DB         Pinger
+	Tokens     *auth.TokenIssuer
+	Resolver   *authz.Resolver
+	Auth       *handlers.Auth
+}
+
+func New(d Deps) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	if d.TrustProxy {
+		r.Use(middleware.RealIP)
+	}
+	r.Use(requestLogger(d.Log))
+	r.Use(recoverer(d.Log))
+	r.Use(securityHeaders)
+
+	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := d.DB.Ping(ctx); err != nil {
+			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "db unavailable"})
+			return
+		}
+		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(noStore, requireJSON)
+		r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+			httpx.Error(w, r, apperr.NotFound("no such endpoint"))
+		})
+		r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+			httpx.Error(w, r, apperr.New(http.StatusMethodNotAllowed, "method not allowed"))
+		})
+
+		r.Route("/auth", func(r chi.Router) {
+			r.With(httprate.LimitByIP(10, time.Minute)).Post("/signup", d.Auth.Signup)
+			r.With(httprate.LimitByIP(20, time.Minute)).Post("/login", d.Auth.Login)
+			r.With(httprate.LimitByIP(120, time.Minute)).Post("/refresh", d.Auth.Refresh)
+			r.Post("/logout", d.Auth.Logout)
+		})
+
+		// Authenticated routes.
+		r.Group(func(r chi.Router) {
+			r.Use(authz.Authenticate(d.Tokens, d.Resolver))
+			r.Get("/me", d.Auth.Me)
+			r.Get("/permissions", handlers.Permissions)
+
+			// Tenant routes (org users only; super admins are excluded).
+			r.Group(func(r chi.Router) {
+				r.Use(authz.RequireTenant)
+				// Phase 2+: customers, items, transactions, reports, ...
+			})
+
+			// Platform routes (super admins only).
+			r.Route("/platform", func(r chi.Router) {
+				r.Use(authz.RequireSuperAdmin)
+				// Phase 6: orgs list / suspend.
+			})
+		})
+	})
+	return r
+}

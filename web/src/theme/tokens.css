@@ -1,0 +1,54 @@
+/*
+ * Design tokens. The first block is SPECS.md verbatim; it is the source of
+ * truth for colors, type, spacing, radii and shadows. theme.ts maps these
+ * onto Mantine (Mantine needs literal hex values for colors, so those are
+ * mirrored there; keep the two in sync).
+ */
+:root {
+  /* Colors */
+  --color-primary: #2a9d8f;
+  --color-secondary: #264653;
+  --color-accent: #e76f51;
+  --color-success: #4caf50;
+  --color-error: #f44336;
+  --color-bg: #ffffff;
+  --color-surface: #f5f5f5;
+  --color-text: #333333;
+  /* Typography */
+  --font-sans: 'Inter', sans-serif;
+  --font-heading: 'Roboto Slab', serif;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  /* Spacing */
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --spacing-xl: 32px;
+  /* Border radius */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 16px;
+  /* Shadows */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.1);
+  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+/*
+ * Accessibility additions (WCAG AA, 4.5:1 for normal text):
+ * white on --color-primary is ~3.7:1, so filled controls use the strong
+ * shade (~5.2:1). Red text on white uses --color-error-text (~5.6:1) because
+ * --color-error is ~3.7:1. The spec colors are still used for borders,
+ * icons, charts and large text, where 3:1 suffices.
+ */
+:root {
+  --color-primary-strong: #1f7a6f;
+  --color-primary-stronger: #186359;
+  --color-error-text: #c62828;
+}
+
+body {
+  background: var(--color-surface);
+  color: var(--color-text);
+}

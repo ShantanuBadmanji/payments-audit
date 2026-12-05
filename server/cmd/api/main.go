@@ -1,0 +1,123 @@
+// Command api runs the PAMS HTTP API.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+	_ "time/tzdata" // embed IANA tz data so org timezones work in minimal images
+
+	"github.com/joho/godotenv"
+
+	"pams/internal/auth"
+	"pams/internal/authz"
+	"pams/internal/config"
+	"pams/internal/db"
+	"pams/internal/handlers"
+	"pams/internal/router"
+	"pams/internal/services"
+	"pams/internal/store"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	_ = godotenv.Load() // optional .env for local development; real env vars win
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	log := newLogger(cfg)
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	d, err := db.Connect(ctx, cfg.MongoURI, cfg.MongoDB)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = d.Close(closeCtx)
+	}()
+	if err := d.EnsureIndexes(ctx); err != nil {
+		return err
+	}
+
+	st := store.New(d)
+	tokens := auth.NewTokenIssuer(cfg.JWTSecret, cfg.AccessTTL)
+	resolver := authz.NewResolver(store.AuthzLoader{S: st}, 30*time.Second)
+	go sweepLoop(ctx, resolver)
+
+	authSvc := services.NewAuthService(d, st, tokens, cfg.RefreshTTL, resolver)
+
+	handler := router.New(router.Deps{
+		Log:        log,
+		TrustProxy: cfg.TrustProxy,
+		DB:         d,
+		Tokens:     tokens,
+		Resolver:   resolver,
+		Auth:       &handlers.Auth{Svc: authSvc, Cookies: auth.CookieConfig{Secure: cfg.CookieSecure}},
+	})
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second, // report exports can take a while
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", srv.Addr, "env", cfg.Env, "db", cfg.MongoDB)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
+
+func newLogger(cfg config.Config) *slog.Logger {
+	if cfg.IsProduction() {
+		return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func sweepLoop(ctx context.Context, r *authz.Resolver) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.Sweep()
+		}
+	}
+}
