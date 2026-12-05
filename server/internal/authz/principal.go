@@ -74,7 +74,10 @@ func Effective(user *models.User, org *models.Org, roles []models.Role) (perms S
 
 // Principal is the authenticated caller of a request.
 type Principal struct {
-	UserID     models.ID
+	UserID models.ID
+	// Name is the user's display name, snapshotted onto records they write
+	// (createdByName, audit actorName) so history reads without joins.
+	Name       string
 	OrgID      models.ID // zero for platform super admins
 	SessionID  models.ID
 	SuperAdmin bool

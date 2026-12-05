@@ -129,22 +129,76 @@ const (
 	AuditUpdate = "update"
 	AuditDelete = "delete"
 
-	EntityCustomer = "customer"
-	EntityItem     = "item"
+	AuditDeprecate = "deprecate"
+
+	EntityCustomer    = "customer"
+	EntityItem        = "item"
+	EntityTransaction = "transaction"
 )
 
 // AuditLog is an append-only record of a change, written in the same
 // transaction as the change itself. Before/After hold full document
 // snapshots (Before is empty for creates, After for deletes).
+//
+// Before/After are not part of the JSON yet: they decode as generic BSON,
+// and the Activity Log page (phase 6) will add a typed diff view.
 type AuditLog struct {
-	ID       ID        `bson:"_id" json:"id"`
-	OrgID    ID        `bson:"orgId" json:"orgId"`
-	ActorID  ID        `bson:"actorId" json:"actorId"`
-	Action   string    `bson:"action" json:"action"`
-	Entity   string    `bson:"entity" json:"entity"`
-	EntityID ID        `bson:"entityId" json:"entityId"`
-	Summary  string    `bson:"summary" json:"summary"`
-	At       time.Time `bson:"at" json:"at"`
-	Before   any       `bson:"before,omitempty" json:"before,omitempty"`
-	After    any       `bson:"after,omitempty" json:"after,omitempty"`
+	ID        ID        `bson:"_id" json:"id"`
+	OrgID     ID        `bson:"orgId" json:"orgId"`
+	ActorID   ID        `bson:"actorId" json:"actorId"`
+	ActorName string    `bson:"actorName" json:"actorName"`
+	Action    string    `bson:"action" json:"action"`
+	Entity    string    `bson:"entity" json:"entity"`
+	EntityID  ID        `bson:"entityId" json:"entityId"`
+	Summary   string    `bson:"summary" json:"summary"`
+	At        time.Time `bson:"at" json:"at"`
+	Before    any       `bson:"before,omitempty" json:"-"`
+	After     any       `bson:"after,omitempty" json:"-"`
+}
+
+// Line fulfillment states.
+const (
+	LinePending   = "PENDING"
+	LineFulfilled = "FULFILLED"
+	LineFailed    = "FAILED"
+)
+
+// LineItem is one item on a transaction. Name, price, group and tags are an
+// immutable snapshot of the item at the time it was added. LineID is stable
+// across edits so fulfillment can target a line without array indexes.
+type LineItem struct {
+	LineID            ID        `bson:"lineId" json:"lineId"`
+	ItemID            ID        `bson:"itemId" json:"itemId"`
+	Name              string    `bson:"name" json:"name"`
+	Price             int64     `bson:"price" json:"price"`
+	Group             string    `bson:"group" json:"group"`
+	Tags              []string  `bson:"tags" json:"tags"`
+	Quantity          int64     `bson:"quantity" json:"quantity"`
+	FulfillmentStatus string    `bson:"fulfillmentStatus" json:"fulfillmentStatus"`
+	UpdatedAt         time.Time `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy         ID        `bson:"updatedBy" json:"updatedBy"`
+	UpdatedByName     string    `bson:"updatedByName" json:"updatedByName"`
+}
+
+// Transaction is a recorded sale. It is never deleted: deprecating hides it
+// from lists and reports. Version increases on every write and guards edits
+// against lost updates.
+type Transaction struct {
+	ID               ID          `bson:"_id" json:"id"`
+	OrgID            ID          `bson:"orgId" json:"orgId"`
+	Customer         CustomerRef `bson:"customer" json:"customer"`
+	LineItems        []LineItem  `bson:"lineItems" json:"lineItems"`
+	Currency         string      `bson:"currency" json:"currency"`
+	Total            int64       `bson:"total" json:"total"`
+	Deprecated       bool        `bson:"deprecated" json:"deprecated"`
+	DeprecatedReason string      `bson:"deprecatedReason,omitempty" json:"deprecatedReason,omitempty"`
+	DeprecatedAt     *time.Time  `bson:"deprecatedAt,omitempty" json:"deprecatedAt,omitempty"`
+	DeprecatedBy     ID          `bson:"deprecatedBy,omitempty" json:"deprecatedBy,omitempty"`
+	Version          int64       `bson:"version" json:"version"`
+	CreatedAt        time.Time   `bson:"createdAt" json:"createdAt"`
+	CreatedBy        ID          `bson:"createdBy" json:"createdBy"`
+	CreatedByName    string      `bson:"createdByName" json:"createdByName"`
+	UpdatedAt        time.Time   `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy        ID          `bson:"updatedBy" json:"updatedBy"`
+	UpdatedByName    string      `bson:"updatedByName" json:"updatedByName"`
 }

@@ -175,7 +175,7 @@ func seedDemo(ctx context.Context, args []string) error {
 			}
 			fmt.Printf("  %s (%s)\n", u.Email, s.role)
 		}
-		return seedCatalog(ctx, d, st, &authz.Principal{UserID: org.OwnerID, OrgID: org.ID})
+		return seedCatalog(ctx, d, st, &authz.Principal{UserID: org.OwnerID, OrgID: org.ID, Name: "Olivia Owner"})
 	})
 }
 
@@ -207,16 +207,40 @@ func seedCatalog(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 	if err != nil {
 		return fmt.Errorf("customer: %w", err)
 	}
+	custIDs := []string{bob.ID.Hex()}
 	for _, c := range []services.CustomerInput{
 		{DisplayName: "Alice Smith", Tags: []string{"vip"}, AssociationIDs: []string{bob.ID.Hex()}},
 		{DisplayName: "Priya Patel"},
 		{DisplayName: "Walk-in"},
 	} {
-		if _, err := customers.Create(ctx, owner, c); err != nil {
+		created, err := customers.Create(ctx, owner, c)
+		if err != nil {
 			return fmt.Errorf("customer %s: %w", c.DisplayName, err)
 		}
+		custIDs = append(custIDs, created.ID.Hex())
 	}
-	fmt.Println("  + 8 sample items, 4 sample customers")
+
+	page, err := items.List(ctx, owner.OrgID, services.ItemQuery{})
+	if err != nil {
+		return err
+	}
+	bySlug := map[string]string{}
+	for _, it := range page.Items {
+		bySlug[it.Slug] = it.ID.Hex()
+	}
+	txns := services.NewTransactionService(d, st)
+	for i, order := range [][]services.LineInput{
+		{{ItemID: bySlug["espresso"], Quantity: 2}, {ItemID: bySlug["butter-croissant"], Quantity: 1}},
+		{{ItemID: bySlug["iced-latte"], Quantity: 1}, {ItemID: bySlug["club-sandwich"], Quantity: 1}},
+		{{ItemID: bySlug["cappuccino"], Quantity: 3}},
+		{{ItemID: bySlug["paneer-wrap"], Quantity: 2}, {ItemID: bySlug["fresh-lime-soda"], Quantity: 2}},
+	} {
+		in := services.TransactionInput{CustomerID: custIDs[i%len(custIDs)], Lines: order}
+		if _, err := txns.Create(ctx, owner, in); err != nil {
+			return fmt.Errorf("transaction %d: %w", i+1, err)
+		}
+	}
+	fmt.Println("  + 8 sample items, 4 sample customers, 4 sample transactions")
 	return nil
 }
 

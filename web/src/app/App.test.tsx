@@ -46,8 +46,8 @@ describe('routing and access', () => {
   });
 
   it('shows a notice for sections that are not built yet', async () => {
-    renderApp(<App />, { route: '/counter', profile: cashier });
-    expect(await screen.findByText(/build phase 3/)).toBeInTheDocument();
+    renderApp(<App />, { route: '/reports', profile: makeProfile({ permissions: ['reports:read'] }) });
+    expect(await screen.findByText(/build phase 5/)).toBeInTheDocument();
   });
 
   it('keeps super admins out of tenant pages', async () => {

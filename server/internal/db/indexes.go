@@ -55,16 +55,25 @@ func indexSpecs() map[string][]mongo.IndexModel {
 			uniqueIdx("org_slug_unique", bson.D{{Key: "orgId", Value: 1}, {Key: "slug", Value: 1}}),
 			idx("org_group", bson.D{{Key: "orgId", Value: 1}, {Key: "group", Value: 1}}),
 		},
+		// Lists sort by (createdAt desc, _id desc) for stable keyset paging,
+		// so _id is part of each index to avoid in-memory sorts.
 		CollTransactions: {
-			idx("org_deprecated_created", bson.D{{Key: "orgId", Value: 1}, {Key: "deprecated", Value: 1}, {Key: "createdAt", Value: -1}}),
-			idx("org_customer_created", bson.D{{Key: "orgId", Value: 1}, {Key: "customer._id", Value: 1}, {Key: "createdAt", Value: -1}}),
-			idx("org_line_status", bson.D{{Key: "orgId", Value: 1}, {Key: "lineItems.fulfillmentStatus", Value: 1}}),
+			idx("org_deprecated_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "deprecated", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
+			idx("org_customer_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "customer._id", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
+			idx("org_line_status_created", bson.D{{Key: "orgId", Value: 1}, {Key: "lineItems.fulfillmentStatus", Value: 1}, {Key: "createdAt", Value: -1}}),
 		},
 		CollAuditLogs: {
-			idx("org_at", bson.D{{Key: "orgId", Value: 1}, {Key: "at", Value: -1}}),
-			idx("org_entity", bson.D{{Key: "orgId", Value: 1}, {Key: "entity", Value: 1}, {Key: "entityId", Value: 1}, {Key: "at", Value: -1}}),
+			idx("org_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
+			idx("org_entity_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "entity", Value: 1}, {Key: "entityId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
 		},
 	}
+}
+
+// obsoleteIndexes were created by earlier versions and are superseded by
+// indexSpecs; EnsureIndexes drops them if present.
+var obsoleteIndexes = map[string][]string{
+	CollTransactions: {"org_deprecated_created", "org_customer_created", "org_line_status"},
+	CollAuditLogs:    {"org_at", "org_entity"},
 }
 
 // EnsureIndexes creates every collection and index the app needs. It is
@@ -88,8 +97,19 @@ func (d *DB) EnsureIndexes(ctx context.Context) error {
 		if _, err := d.Coll(coll).Indexes().CreateMany(ctx, models); err != nil {
 			return fmt.Errorf("create indexes on %s: %w", coll, err)
 		}
+		for _, name := range obsoleteIndexes[coll] {
+			if err := d.Coll(coll).Indexes().DropOne(ctx, name); err != nil && !isIndexNotFound(err) {
+				return fmt.Errorf("drop obsolete index %s.%s: %w", coll, name, err)
+			}
+		}
 	}
 	return nil
+}
+
+// isIndexNotFound matches MongoDB error 27 (IndexNotFound).
+func isIndexNotFound(err error) bool {
+	var ce mongo.CommandError
+	return errors.As(err, &ce) && ce.Code == 27
 }
 
 // isNamespaceExists matches MongoDB error 48 (another process created the

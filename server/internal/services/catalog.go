@@ -52,7 +52,7 @@ type catalog struct {
 
 func (c catalog) auditEntry(p *authz.Principal, action, entity string, id models.ID, summary string, before, after any, at time.Time) *models.AuditLog {
 	return &models.AuditLog{
-		ID: bson.NewObjectID(), OrgID: p.OrgID, ActorID: p.UserID,
+		ID: bson.NewObjectID(), OrgID: p.OrgID, ActorID: p.UserID, ActorName: p.Name,
 		Action: action, Entity: entity, EntityID: id, Summary: summary,
 		At: at, Before: before, After: after,
 	}

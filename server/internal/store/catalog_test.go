@@ -3,6 +3,9 @@ package store
 import (
 	"regexp"
 	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestWordPrefixPattern(t *testing.T) {
@@ -38,6 +41,19 @@ func TestSlugFamilyPattern(t *testing.T) {
 	} {
 		if got := re.MatchString(s); got != want {
 			t.Errorf("%q: got %v, want %v", s, got, want)
+		}
+	}
+}
+
+func TestTimeCursorRoundTrip(t *testing.T) {
+	c := TimeCursor{At: time.UnixMilli(1767225600123).UTC(), ID: bson.NewObjectID()}
+	got, err := ParseTimeCursor(c.String())
+	if err != nil || !got.At.Equal(c.At) || got.ID != c.ID {
+		t.Fatalf("round trip: %v %v", got, err)
+	}
+	for _, bad := range []string{"", "123", "abc_0123456789abcdef01234567", "123_nothex"} {
+		if _, err := ParseTimeCursor(bad); err == nil {
+			t.Errorf("%q should be rejected", bad)
 		}
 	}
 }

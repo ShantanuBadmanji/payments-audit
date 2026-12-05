@@ -30,7 +30,7 @@ Optional:
 
 ```sh
 make seed                            # org "Demo Café": owner/manager/cashier/auditor @demo.pams.local,
-                                     # plus sample items and customers
+                                     # plus sample items, customers and transactions
 make superadmin EMAIL=ops@example.com
 ```
 
@@ -80,6 +80,13 @@ cookies. Logout and disabling a user take effect immediately.
 | GET / PATCH | `/api/v1/items/{id}` | `items:read` / `items:write` |
 | DELETE | `/api/v1/items/{id}` | `items:delete`. Hard delete; transactions keep their own snapshot |
 
-Every create, update and delete of a customer or item writes an `audit_logs`
-entry (with before/after documents) in the same transaction as the change.
-Another org's ids behave exactly like missing ones (404).
+| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&after=&limit=` | `transactions:read`. Newest first. `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
+| POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}]}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency |
+| GET | `/api/v1/transactions/{id}` | `transactions:read` |
+| PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). Only PENDING lines can change or be removed; a stale `version` gets 409 with `details.currentVersion` |
+| POST | `/api/v1/transactions/{id}/deprecate` | `transactions:deprecate`. `{reason}`. Logical delete: hidden from lists and reports, never removed |
+| GET | `/api/v1/audit?entity=&entityId=&after=&limit=` | `audit:read`. Newest first, with a readable `summary` per change |
+
+Every create, update, deprecate and delete writes an `audit_logs` entry (with
+before/after documents and the actor's name) in the same database transaction
+as the change. Another org's ids behave exactly like missing ones (404).

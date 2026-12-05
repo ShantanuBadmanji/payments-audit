@@ -3,7 +3,7 @@ import { render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { vi } from 'vitest';
-import type { Customer, Item, Page, Permission, Profile } from '../api/types';
+import type { Customer, Item, LineItem, Page, Permission, Profile, Transaction } from '../api/types';
 import { Providers } from '../app/Providers';
 import { ME_QUERY_KEY } from '../auth/AuthProvider';
 
@@ -128,4 +128,42 @@ export function callsTo(fetchMock: ReturnType<typeof mockFetch>, method: string,
       url: new URL(String(input), 'http://localhost'),
       body: init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined,
     }));
+}
+
+export function makeLine(overrides: Partial<LineItem> = {}): LineItem {
+  return {
+    lineId: 'l1',
+    itemId: 'i1',
+    name: 'Espresso',
+    price: 300,
+    group: 'coffee',
+    tags: [],
+    quantity: 1,
+    fulfillmentStatus: 'PENDING',
+    updatedAt: '2026-03-08T04:30:00Z',
+    updatedBy: 'u1',
+    updatedByName: 'Cass Cashier',
+    ...overrides,
+  };
+}
+
+export function makeTransaction(overrides: Partial<Transaction> = {}): Transaction {
+  const lineItems = overrides.lineItems ?? [makeLine()];
+  return {
+    id: 't1',
+    orgId: 'o1',
+    customer: { id: 'c2', displayName: 'Alice Smith', slug: 'alice-smith' },
+    currency: 'USD',
+    total: lineItems.reduce((s, l) => s + l.price * l.quantity, 0),
+    deprecated: false,
+    version: 1,
+    createdAt: '2026-03-08T04:30:00Z',
+    createdBy: 'u1',
+    createdByName: 'Cass Cashier',
+    updatedAt: '2026-03-08T04:30:00Z',
+    updatedBy: 'u1',
+    updatedByName: 'Cass Cashier',
+    ...overrides,
+    lineItems,
+  };
 }

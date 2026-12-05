@@ -105,3 +105,52 @@ export interface ItemFacets {
   groups: Facet[];
   tags: Facet[];
 }
+
+export type FulfillmentStatus = 'PENDING' | 'FULFILLED' | 'FAILED';
+
+/** One item on a transaction: an immutable snapshot of the item at sale time. */
+export interface LineItem {
+  lineId: string;
+  itemId: string;
+  name: string;
+  price: number;
+  group: string;
+  tags: string[];
+  quantity: number;
+  fulfillmentStatus: FulfillmentStatus;
+  updatedAt: string;
+  updatedBy: string;
+  updatedByName: string;
+}
+
+export interface Transaction {
+  id: string;
+  orgId: string;
+  customer: CustomerRef;
+  lineItems: LineItem[];
+  currency: string;
+  total: number;
+  deprecated: boolean;
+  deprecatedReason?: string;
+  deprecatedAt?: string;
+  deprecatedBy?: string;
+  /** Increases on every change; send it back when editing. */
+  version: number;
+  createdAt: string;
+  createdBy: string;
+  createdByName: string;
+  updatedAt: string;
+  updatedBy: string;
+  updatedByName: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  actorId: string;
+  actorName: string;
+  action: 'create' | 'update' | 'delete' | 'deprecate';
+  entity: 'customer' | 'item' | 'transaction';
+  entityId: string;
+  summary: string;
+  at: string;
+}

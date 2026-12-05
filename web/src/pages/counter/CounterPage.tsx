@@ -1,0 +1,282 @@
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Center,
+  Chip,
+  Divider,
+  Grid,
+  Group,
+  Kbd,
+  Loader,
+  ScrollArea,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+  UnstyledButton,
+} from '@mantine/core';
+import { useHotkeys } from '@mantine/hooks';
+import { notifications } from '@mantine/notifications';
+import { IconAlertCircle, IconSearch, IconShoppingCartOff, IconX } from '@tabler/icons-react';
+import { useEffect, useMemo, useState } from 'react';
+import { isApiError } from '../../api/client';
+import { useItemList } from '../../api/items';
+import { useCreateTransaction } from '../../api/transactions';
+import type { CustomerRef, Item } from '../../api/types';
+import { useAuth } from '../../auth/useAuth';
+import { CustomerSelect } from '../../components/CustomerSelect';
+import { LoadError } from '../../components/LoadError';
+import { QuantitySelect } from '../../components/QuantitySelect';
+import { formatMoney } from '../../lib/money';
+import { matchesWords } from '../../lib/slug';
+import classes from './CounterPage.module.css';
+
+interface CartLine {
+  item: Item;
+  quantity: number;
+}
+
+const ALL = '__all__';
+
+export default function CounterPage() {
+  const { profile, can } = useAuth();
+  const currency = profile?.org?.currency ?? 'USD';
+  const [customer, setCustomer] = useState<CustomerRef | null>(null);
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [search, setSearch] = useState('');
+  const [group, setGroup] = useState(ALL);
+  const [error, setError] = useState<string | null>(null);
+  const create = useCreateTransaction();
+
+  // The whole catalog is loaded once and filtered locally, so picking items
+  // never waits on the network.
+  const itemsQuery = useItemList({ search: '', group: '' });
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = itemsQuery;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  const items = useMemo(() => itemsQuery.data?.pages.flatMap((p) => p.items) ?? [], [itemsQuery.data]);
+  const groups = useMemo(() => [...new Set(items.map((i) => i.group))].sort(), [items]);
+  const visible = useMemo(
+    () =>
+      items.filter(
+        (i) => (group === ALL || i.group === group) && matchesWords(search, [i.slug, i.group, ...i.tags]),
+      ),
+    [items, group, search],
+  );
+
+  const total = cart.reduce((sum, l) => sum + l.item.price * l.quantity, 0);
+  const inCart = (id: string) => cart.find((l) => l.item.id === id)?.quantity ?? 0;
+
+  const add = (item: Item) => {
+    setError(null);
+    setCart((c) =>
+      c.some((l) => l.item.id === item.id)
+        ? c.map((l) => (l.item.id === item.id ? { ...l, quantity: l.quantity + 1 } : l))
+        : [...c, { item, quantity: 1 }],
+    );
+  };
+  const setQuantity = (id: string, quantity: number) =>
+    setCart((c) => c.map((l) => (l.item.id === id ? { ...l, quantity } : l)));
+  const remove = (id: string) => setCart((c) => c.filter((l) => l.item.id !== id));
+  const reset = () => {
+    setCart([]);
+    setCustomer(null);
+    setSearch('');
+    setError(null);
+  };
+
+  const canComplete = customer !== null && cart.length > 0 && !create.isPending;
+  const complete = () => {
+    if (!canComplete) return;
+    setError(null);
+    create.mutate(
+      { customerId: customer.id, lines: cart.map((l) => ({ itemId: l.item.id, quantity: l.quantity })) },
+      {
+        onSuccess: (t) => {
+          notifications.show({
+            color: 'teal',
+            title: 'Sale recorded',
+            message: `${formatMoney(t.total, t.currency)} for ${t.customer.displayName}`,
+          });
+          reset();
+        },
+        onError: (err) => {
+          // Name the cart line behind a "lines[i].itemId" error (an item
+          // deleted since the catalog was loaded).
+          const missing = isApiError(err)
+            ? Object.keys(err.fields)
+                .map((k) => /^lines\[(\d+)\]\.itemId$/.exec(k))
+                .flatMap((m) => (m ? [cart[Number(m[1])]?.item.name] : []))
+                .filter(Boolean)
+            : [];
+          if (missing.length > 0) {
+            setError(`No longer available: ${missing.join(', ')}. Remove it and try again.`);
+            void itemsQuery.refetch();
+          } else {
+            setError(isApiError(err) ? err.message : 'Could not record the sale. Please try again.');
+          }
+        },
+      },
+    );
+  };
+  // An empty ignore-list lets Ctrl/⌘+Enter fire while typing in a field.
+  useHotkeys([['mod+Enter', complete]], []);
+
+  return (
+    <Grid gap="lg">
+      <Grid.Col span={{ base: 12, md: 7, lg: 8 }}>
+        <Stack>
+          <Title order={1} size="h2">
+            Counter
+          </Title>
+          <CustomerSelect value={customer} onChange={setCustomer} canCreate={can('customers:create')} autoFocus />
+          <TextInput
+            aria-label="Search items"
+            placeholder="Search items (Enter adds the first match)"
+            leftSection={<IconSearch size={16} />}
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && visible.length > 0 && search.trim()) {
+                e.preventDefault();
+                add(visible[0]);
+                setSearch('');
+              } else if (e.key === 'Escape') {
+                setSearch('');
+              }
+            }}
+          />
+          {groups.length > 1 && (
+            <Chip.Group multiple={false} value={group} onChange={setGroup}>
+              <Group gap="xs" role="group" aria-label="Item groups">
+                <Chip value={ALL} size="sm">
+                  All
+                </Chip>
+                {groups.map((g) => (
+                  <Chip key={g} value={g} size="sm">
+                    {g}
+                  </Chip>
+                ))}
+              </Group>
+            </Chip.Group>
+          )}
+
+          {itemsQuery.isError ? (
+            <LoadError what="items" onRetry={() => void itemsQuery.refetch()} />
+          ) : itemsQuery.isPending ? (
+            <Center py="xl">
+              <Loader aria-label="Loading items" />
+            </Center>
+          ) : visible.length === 0 ? (
+            <Text c="dimmed">{items.length === 0 ? 'No items yet. Add some on the Items page.' : 'No items match.'}</Text>
+          ) : (
+            <SimpleGrid cols={{ base: 2, xs: 3, lg: 4 }} spacing="sm">
+              {visible.map((it) => (
+                <UnstyledButton key={it.id} className={classes.item} onClick={() => add(it)} aria-label={`Add ${it.name}`}>
+                  <Group justify="space-between" align="flex-start" wrap="nowrap" gap={4}>
+                    <Text fw={600} size="sm" lineClamp={2}>
+                      {it.name}
+                    </Text>
+                    {inCart(it.id) > 0 && (
+                      <Badge size="sm" circle aria-label={`${inCart(it.id)} in order`}>
+                        {inCart(it.id)}
+                      </Badge>
+                    )}
+                  </Group>
+                  <Text size="sm" c="dimmed">
+                    {formatMoney(it.price, currency)}
+                  </Text>
+                </UnstyledButton>
+              ))}
+            </SimpleGrid>
+          )}
+        </Stack>
+      </Grid.Col>
+
+      <Grid.Col span={{ base: 12, md: 5, lg: 4 }}>
+        <Card className={classes.cart} padding="md" component="section" aria-label="Current order">
+          <Stack gap="sm">
+            <Group justify="space-between">
+              <Title order={2} size="h4">
+                Order
+              </Title>
+              {cart.length > 0 && (
+                <Button variant="subtle" size="compact-sm" color="pamsSlate" onClick={() => setCart([])}>
+                  Clear
+                </Button>
+              )}
+            </Group>
+            {cart.length === 0 ? (
+              <Stack align="center" gap={4} py="lg">
+                <IconShoppingCartOff size={28} aria-hidden color="var(--color-text-muted)" />
+                <Text c="dimmed" size="sm">
+                  Tap items to add them.
+                </Text>
+              </Stack>
+            ) : (
+              <ScrollArea.Autosize mah={420} type="auto">
+                <Stack gap="xs">
+                  {cart.map((l) => (
+                    <Group key={l.item.id} wrap="nowrap" gap="xs" align="center">
+                      <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
+                        <Text size="sm" fw={500} truncate>
+                          {l.item.name}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          {formatMoney(l.item.price, currency)} each
+                        </Text>
+                      </Stack>
+                      <QuantitySelect
+                        label={`Quantity of ${l.item.name}`}
+                        value={l.quantity}
+                        onChange={(q) => setQuantity(l.item.id, q)}
+                      />
+                      <Text size="sm" w={80} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {formatMoney(l.item.price * l.quantity, currency)}
+                      </Text>
+                      <ActionIcon
+                        variant="subtle"
+                        color="pamsSlate"
+                        aria-label={`Remove ${l.item.name}`}
+                        onClick={() => remove(l.item.id)}
+                      >
+                        <IconX size={16} />
+                      </ActionIcon>
+                    </Group>
+                  ))}
+                </Stack>
+              </ScrollArea.Autosize>
+            )}
+            <Divider />
+            <Group justify="space-between">
+              <Text fw={600}>Total</Text>
+              <Text fw={700} size="xl" style={{ fontVariantNumeric: 'tabular-nums' }} aria-live="polite">
+                {formatMoney(total, currency)}
+              </Text>
+            </Group>
+            {error && (
+              <Alert color="red" icon={<IconAlertCircle size={18} />} role="alert" p="xs">
+                {error}
+              </Alert>
+            )}
+            <Button size="lg" fullWidth disabled={!canComplete} loading={create.isPending} onClick={complete}>
+              Complete sale
+            </Button>
+            <Text size="xs" c="dimmed" ta="center">
+              {customer === null ? 'Choose a customer to complete the sale.' : (
+                <>
+                  Shortcut: <Kbd size="xs">Ctrl</Kbd>/<Kbd size="xs">⌘</Kbd> + <Kbd size="xs">Enter</Kbd>
+                </>
+              )}
+            </Text>
+          </Stack>
+        </Card>
+      </Grid.Col>
+    </Grid>
+  );
+}

@@ -1,0 +1,118 @@
+package handlers
+
+import (
+	"net/http"
+
+	"pams/internal/apperr"
+	"pams/internal/authz"
+	"pams/internal/httpx"
+	"pams/internal/services"
+)
+
+type Transactions struct{ Svc *services.TransactionService }
+
+var errNoTxn = apperr.NotFound("transaction not found")
+
+func (h *Transactions) List(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, err := queryLimit(q)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	page, err := h.Svc.List(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.TransactionQuery{
+		Start: q.Get("start"), End: q.Get("end"), Status: q.Get("status"),
+		CustomerID: q.Get("customerId"), Deprecated: q.Get("deprecated"),
+		After: q.Get("after"), Limit: limit,
+	})
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, page)
+}
+
+func (h *Transactions) Get(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, errNoTxn)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	t, err := h.Svc.Get(r.Context(), authz.MustFromContext(r.Context()).OrgID, id)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, t)
+}
+
+func (h *Transactions) Create(w http.ResponseWriter, r *http.Request) {
+	var in services.TransactionInput
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	t, err := h.Svc.Create(r.Context(), authz.MustFromContext(r.Context()), in)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, t)
+}
+
+func (h *Transactions) Update(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, errNoTxn)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	var in services.TransactionEdit
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	t, err := h.Svc.Update(r.Context(), authz.MustFromContext(r.Context()), id, in)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, t)
+}
+
+func (h *Transactions) Deprecate(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, errNoTxn)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	var in services.DeprecateInput
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	t, err := h.Svc.Deprecate(r.Context(), authz.MustFromContext(r.Context()), id, in)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, t)
+}
+
+type Audit struct{ Svc *services.AuditService }
+
+func (h *Audit) List(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, err := queryLimit(q)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	page, err := h.Svc.List(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.AuditQuery{
+		Entity: q.Get("entity"), EntityID: q.Get("entityId"), After: q.Get("after"), Limit: limit,
+	})
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, page)
+}

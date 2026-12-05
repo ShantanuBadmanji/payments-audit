@@ -18,5 +18,11 @@ export default defineConfig({
     css: false,
     restoreMocks: true,
     unstubGlobals: true,
+    // Page tests drive whole flows with userEvent across parallel workers;
+    // give them headroom so a busy machine doesn't cause false failures.
+    testTimeout: 20_000,
+    // Each worker holds its own jsdom + Mantine (~200 MB). One per CPU core
+    // swaps on small machines (e.g. a 3 GB WSL VM) and stalls the whole run.
+    maxWorkers: 4,
   },
 });

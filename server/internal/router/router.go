@@ -23,14 +23,16 @@ type Pinger interface {
 }
 
 type Deps struct {
-	Log        *slog.Logger
-	TrustProxy bool
-	DB         Pinger
-	Tokens     *auth.TokenIssuer
-	Resolver   *authz.Resolver
-	Auth       *handlers.Auth
-	Customers  *handlers.Customers
-	Items      *handlers.Items
+	Log          *slog.Logger
+	TrustProxy   bool
+	DB           Pinger
+	Tokens       *auth.TokenIssuer
+	Resolver     *authz.Resolver
+	Auth         *handlers.Auth
+	Customers    *handlers.Customers
+	Items        *handlers.Items
+	Transactions *handlers.Transactions
+	Audit        *handlers.Audit
 }
 
 func New(d Deps) http.Handler {
@@ -94,7 +96,16 @@ func New(d Deps) http.Handler {
 					r.With(itemsWrite).Patch("/{id}", d.Items.Update)
 					r.With(itemsDelete).Delete("/{id}", d.Items.Delete)
 				})
-				// Phase 3+: transactions, reports, ...
+				r.Route("/transactions", func(r chi.Router) {
+					txRead := authz.Require(authz.TransactionsRead)
+					r.With(txRead).Get("/", d.Transactions.List)
+					r.With(authz.Require(authz.TransactionsCreate)).Post("/", d.Transactions.Create)
+					r.With(txRead).Get("/{id}", d.Transactions.Get)
+					r.With(authz.Require(authz.TransactionsEdit)).Patch("/{id}", d.Transactions.Update)
+					r.With(authz.Require(authz.TransactionsDeprecate)).Post("/{id}/deprecate", d.Transactions.Deprecate)
+				})
+				r.With(authz.Require(authz.AuditRead)).Get("/audit", d.Audit.List)
+				// Phase 4+: fulfillment, reports, ...
 			})
 
 			// Platform routes (super admins only).

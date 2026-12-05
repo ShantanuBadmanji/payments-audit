@@ -169,3 +169,21 @@ func TestSearchTokens(t *testing.T) {
 		t.Errorf("tokens not capped: %v", got)
 	}
 }
+
+func TestFormatMinor(t *testing.T) {
+	cases := map[string]struct {
+		amount int64
+		code   string
+	}{
+		"6.00 USD":   {600, "USD"},
+		"0.05 USD":   {5, "USD"},
+		"550 JPY":    {550, "JPY"},
+		"1.250 KWD":  {1250, "KWD"},
+		"-12.34 EUR": {-1234, "EUR"},
+	}
+	for want, c := range cases {
+		if got := FormatMinor(c.amount, c.code); got != want {
+			t.Errorf("FormatMinor(%d, %s) = %q, want %q", c.amount, c.code, got, want)
+		}
+	}
+}

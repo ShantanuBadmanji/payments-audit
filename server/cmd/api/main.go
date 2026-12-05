@@ -65,14 +65,16 @@ func run() error {
 	authSvc := services.NewAuthService(d, st, tokens, cfg.RefreshTTL, resolver)
 
 	handler := router.New(router.Deps{
-		Log:        log,
-		TrustProxy: cfg.TrustProxy,
-		DB:         d,
-		Tokens:     tokens,
-		Resolver:   resolver,
-		Auth:       &handlers.Auth{Svc: authSvc, Cookies: auth.CookieConfig{Secure: cfg.CookieSecure}},
-		Customers:  &handlers.Customers{Svc: services.NewCustomerService(d, st)},
-		Items:      &handlers.Items{Svc: services.NewItemService(d, st)},
+		Log:          log,
+		TrustProxy:   cfg.TrustProxy,
+		DB:           d,
+		Tokens:       tokens,
+		Resolver:     resolver,
+		Auth:         &handlers.Auth{Svc: authSvc, Cookies: auth.CookieConfig{Secure: cfg.CookieSecure}},
+		Customers:    &handlers.Customers{Svc: services.NewCustomerService(d, st)},
+		Items:        &handlers.Items{Svc: services.NewItemService(d, st)},
+		Transactions: &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
+		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
 	})
 
 	srv := &http.Server{

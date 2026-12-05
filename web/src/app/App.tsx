@@ -13,6 +13,8 @@ import { NAV_ITEMS, type NavItem } from './nav';
 // Built sections, loaded on first visit. Nav items without an entry show a
 // "coming in phase N" notice.
 const PAGES: Record<string, LazyExoticComponent<ComponentType>> = {
+  '/counter': lazy(() => import('../pages/counter/CounterPage')),
+  '/transactions': lazy(() => import('../pages/transactions/TransactionsPage')),
   '/customers': lazy(() => import('../pages/customers/CustomersPage')),
   '/items': lazy(() => import('../pages/items/ItemsPage')),
 };

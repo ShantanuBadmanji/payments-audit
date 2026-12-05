@@ -18,12 +18,17 @@ import (
 
 type cookies = map[string]string
 
-// signupOrg creates an org and returns its owner's cookies and the org id.
+// signupOrg creates a USD/UTC org and returns its owner's cookies and the org id.
 func (e testEnv) signupOrg(email string) (cookies, string) {
 	e.c.t.Helper()
+	return e.signupOrgWith(email, "USD", "UTC")
+}
+
+func (e testEnv) signupOrgWith(email, currency, tz string) (cookies, string) {
+	e.c.t.Helper()
 	r := e.c.do("POST", "/api/v1/auth/signup", fmt.Sprintf(
-		`{"orgName":"Org %s","currency":"USD","timezone":"UTC","displayName":"Owner","email":%q,"password":"supersecret1"}`,
-		email, email), nil)
+		`{"orgName":"Org %s","currency":%q,"timezone":%q,"displayName":"Owner","email":%q,"password":"supersecret1"}`,
+		email, currency, tz, email), nil)
 	if r.code != 201 {
 		e.c.t.Fatalf("signup %s: %d %v", email, r.code, r.body)
 	}

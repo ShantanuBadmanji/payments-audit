@@ -103,7 +103,7 @@ func (r *Resolver) load(ctx context.Context, userID, orgID, sid models.ID, super
 		if u.Disabled {
 			return nil, errDisabled
 		}
-		return &Principal{UserID: u.ID, SessionID: sid, SuperAdmin: true, Perms: Set{}}, nil
+		return &Principal{UserID: u.ID, Name: u.DisplayName, SessionID: sid, SuperAdmin: true, Perms: Set{}}, nil
 	}
 
 	u, err := r.loader.User(ctx, orgID, userID)
@@ -125,7 +125,7 @@ func (r *Resolver) load(ctx context.Context, userID, orgID, sid models.ID, super
 		return nil, err
 	}
 	perms, isOwner := Effective(u, org, roles)
-	return &Principal{UserID: u.ID, OrgID: orgID, SessionID: sid, IsOwner: isOwner, Perms: perms}, nil
+	return &Principal{UserID: u.ID, Name: u.DisplayName, OrgID: orgID, SessionID: sid, IsOwner: isOwner, Perms: perms}, nil
 }
 
 func notFoundAs(err error, as error) error {

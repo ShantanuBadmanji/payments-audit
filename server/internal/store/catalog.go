@@ -226,6 +226,19 @@ func (s *ItemStore) ByID(ctx context.Context, orgID, id models.ID) (*models.Item
 	return findOne[models.Item](ctx, s.c, bson.D{{Key: "_id", Value: id}, {Key: "orgId", Value: orgID}})
 }
 
+func (s *ItemStore) ByIDs(ctx context.Context, orgID models.ID, ids []models.ID) ([]models.Item, error) {
+	if err := requireOrg("items.ByIDs", orgID); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []models.Item{}, nil
+	}
+	return findAll[models.Item](ctx, s.c, bson.D{
+		{Key: "orgId", Value: orgID},
+		{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}},
+	})
+}
+
 func (s *ItemStore) BySlug(ctx context.Context, orgID models.ID, slug string) (*models.Item, error) {
 	if err := requireOrg("items.BySlug", orgID); err != nil {
 		return nil, err

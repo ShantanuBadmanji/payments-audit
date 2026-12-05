@@ -12,6 +12,7 @@ import (
 
 	"pams/internal/auth"
 	"pams/internal/authz"
+	"pams/internal/db"
 	"pams/internal/handlers"
 	"pams/internal/services"
 	"pams/internal/store"
@@ -55,6 +56,7 @@ func (c apiClient) do(method, path, body string, cookies map[string]string) resp
 type testEnv struct {
 	c  apiClient
 	st *store.Store
+	d  *db.DB
 }
 
 func newIntegrationEnv(t *testing.T) testEnv {
@@ -64,15 +66,17 @@ func newIntegrationEnv(t *testing.T) testEnv {
 	res := authz.NewResolver(store.AuthzLoader{S: st}, 30*time.Second)
 	svc := services.NewAuthService(d, st, tokens, time.Hour, res)
 	h := New(Deps{
-		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		DB:        d,
-		Tokens:    tokens,
-		Resolver:  res,
-		Auth:      &handlers.Auth{Svc: svc, Cookies: auth.CookieConfig{}},
-		Customers: &handlers.Customers{Svc: services.NewCustomerService(d, st)},
-		Items:     &handlers.Items{Svc: services.NewItemService(d, st)},
+		Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DB:           d,
+		Tokens:       tokens,
+		Resolver:     res,
+		Auth:         &handlers.Auth{Svc: svc, Cookies: auth.CookieConfig{}},
+		Customers:    &handlers.Customers{Svc: services.NewCustomerService(d, st)},
+		Items:        &handlers.Items{Svc: services.NewItemService(d, st)},
+		Transactions: &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
+		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
 	})
-	return testEnv{c: apiClient{t: t, h: h}, st: st}
+	return testEnv{c: apiClient{t: t, h: h}, st: st, d: d}
 }
 
 func newIntegrationRouter(t *testing.T) http.Handler { return newIntegrationEnv(t).c.h }

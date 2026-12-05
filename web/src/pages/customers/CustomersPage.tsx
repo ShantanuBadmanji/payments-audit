@@ -6,14 +6,10 @@ import { useCustomerList } from '../../api/customers';
 import type { Customer } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { LoadError } from '../../components/LoadError';
+import { assocHint } from '../../lib/customers';
 import { PageHeader } from '../../components/PageHeader';
 import { TagList } from '../../components/TagList';
 import { CustomerFormModal } from './CustomerFormModal';
-
-/** "assoc of Bob Smith, Carol" for customers linked to others. */
-export function assocHint(c: Pick<Customer, 'associations'>): string | null {
-  return c.associations.length > 0 ? `assoc of ${c.associations.map((a) => a.displayName).join(', ')}` : null;
-}
 
 export default function CustomersPage() {
   const { can } = useAuth();
