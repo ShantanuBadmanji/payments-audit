@@ -31,16 +31,18 @@ import {
   type LineEdit,
   type TransactionEdit,
 } from '../../api/transactions';
-import type { AuditAction, CustomerRef, FulfillmentStatus, LineItem, Transaction } from '../../api/types';
+import type { AuditAction, CustomerRef, FulfillmentStatus, LineItem, PaymentMethod, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { CustomerSelect } from '../../components/CustomerSelect';
 import { deliveryNote, ShortModal } from '../../components/Delivery';
 import { canCorrectLine, CorrectionMenu, PendingLineActions, useFulfill, type Fulfill } from '../../components/Fulfillment';
+import { PaymentMethodPicker } from '../../components/PaymentMethodPicker';
 import { QuantitySelect } from '../../components/QuantitySelect';
 import { StatusBadge } from '../../components/StatusBadge';
 import { ACTION_LABELS } from '../../lib/audit';
 import { formatDateTime, formatWhen } from '../../lib/dates';
 import { formatMoney } from '../../lib/money';
+import { PAYMENT_LABELS } from '../../lib/payments';
 import { useNow } from '../../lib/useNow';
 
 interface DrawerProps {
@@ -251,22 +253,24 @@ function LinesTable({ txn, tz, actions }: { txn: Transaction; tz: string; action
           <Table.Th colSpan={actions ? 2 : 1} />
         </Table.Tr>
         {txn.creditApplied > 0 && (
-          <>
-            <Table.Tr>
-              <Table.Td colSpan={2}>Paid with credit</Table.Td>
-              <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                −{formatMoney(txn.creditApplied, txn.currency)}
-              </Table.Td>
-              <Table.Td colSpan={actions ? 2 : 1} />
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Th colSpan={2}>Paid</Table.Th>
-              <Table.Th ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {formatMoney(txn.total - txn.creditApplied, txn.currency)}
-              </Table.Th>
-              <Table.Th colSpan={actions ? 2 : 1} />
-            </Table.Tr>
-          </>
+          <Table.Tr>
+            <Table.Td colSpan={2}>Paid with credit</Table.Td>
+            <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {formatMoney(txn.creditApplied, txn.currency)}
+            </Table.Td>
+            <Table.Td colSpan={actions ? 2 : 1} />
+          </Table.Tr>
+        )}
+        {txn.total - txn.creditApplied > 0 && (
+          <Table.Tr>
+            <Table.Td colSpan={2}>
+              {txn.paymentMethod ? `Paid by ${PAYMENT_LABELS[txn.paymentMethod]}` : 'Paid (method not recorded)'}
+            </Table.Td>
+            <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {formatMoney(txn.total - txn.creditApplied, txn.currency)}
+            </Table.Td>
+            <Table.Td colSpan={actions ? 2 : 1} />
+          </Table.Tr>
         )}
       </Table.Tfoot>
     </Table>
@@ -298,6 +302,7 @@ function EditTransaction({ txn, onDone, onReload }: { txn: Transaction; onDone: 
       status: l.fulfillmentStatus,
     })),
   );
+  const [method, setMethod] = useState<PaymentMethod | null>(txn.paymentMethod ?? null);
   const [error, setError] = useState<{ message: string; stale?: boolean } | null>(null);
 
   const itemOptions = useMemo(
@@ -305,10 +310,18 @@ function EditTransaction({ txn, onDone, onReload }: { txn: Transaction; onDone: 
     [items.data],
   );
   const total = lines.reduce((s, l) => s + l.price * l.quantity, 0);
+  // The method covers what the customer paid beyond their credit. An order
+  // paid entirely with credit needs one once it grows.
+  const toPay = total - txn.creditApplied;
+  const needsMethod = toPay > 0 && txn.total - txn.creditApplied === 0;
 
   const save = () => {
     if (!customer) {
       setError({ message: 'Choose a customer.' });
+      return;
+    }
+    if (needsMethod && !method) {
+      setError({ message: 'Choose how the customer paid the extra.' });
       return;
     }
     const edit: TransactionEdit = {
@@ -318,6 +331,7 @@ function EditTransaction({ txn, onDone, onReload }: { txn: Transaction; onDone: 
       ),
     };
     if (customer.id !== txn.customer.id) edit.customerId = customer.id;
+    if (toPay > 0 && method && method !== txn.paymentMethod) edit.paymentMethod = method;
     setError(null);
     update.mutate(
       { id: txn.id, edit },
@@ -435,6 +449,19 @@ function EditTransaction({ txn, onDone, onReload }: { txn: Transaction; onDone: 
           {formatMoney(total, txn.currency)}
         </Text>
       </Group>
+      {toPay > 0 && (
+        <PaymentMethodPicker
+          value={method}
+          onChange={setMethod}
+          description={
+            needsMethod
+              ? `Credit covered the order; ${formatMoney(toPay, txn.currency)} is now to pay.`
+              : txn.creditApplied > 0
+                ? `For the ${formatMoney(toPay, txn.currency)} not paid with credit. Change it only to correct a mistake.`
+                : 'Change it only to correct a mistake.'
+          }
+        />
+      )}
       {error && (
         <Alert color="red" icon={<IconAlertCircle size={18} />} role="alert">
           {error.message}

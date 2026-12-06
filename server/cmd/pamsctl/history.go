@@ -63,9 +63,14 @@ func seedHistory(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 				total += it.Price * qty
 				parts = append(parts, fmt.Sprintf("%s ×%d", it.Name, qty))
 			}
+			// Most customers pay by UPI.
+			method := models.PaymentUPI
+			if rng.IntN(100) < 35 {
+				method = models.PaymentCash
+			}
 			t := &models.Transaction{
 				ID: bson.NewObjectID(), OrgID: org.ID, Customer: customers[rng.IntN(len(customers))],
-				LineItems: lines, Currency: org.Currency, Total: total, Version: 2,
+				LineItems: lines, Currency: org.Currency, Total: total, PaymentMethod: method, Version: 2,
 				CreatedAt: at, CreatedBy: owner.UserID, CreatedByName: owner.Name,
 				UpdatedAt: settled, UpdatedBy: owner.UserID, UpdatedByName: owner.Name,
 			}
@@ -73,7 +78,8 @@ func seedHistory(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 			audits = append(audits, &models.AuditLog{
 				ID: bson.NewObjectID(), OrgID: org.ID, ActorID: owner.UserID, ActorName: owner.Name,
 				Action: models.AuditCreate, Entity: models.EntityTransaction, EntityID: t.ID, At: at, After: t,
-				Summary: fmt.Sprintf("%s: %s (%s)", t.Customer.DisplayName, strings.Join(parts, ", "), utils.FormatMinor(total, t.Currency)),
+				Summary: fmt.Sprintf("%s: %s (%s), %s by %s", t.Customer.DisplayName, strings.Join(parts, ", "),
+					utils.FormatMinor(total, t.Currency), utils.FormatMinor(total, t.Currency), map[string]string{models.PaymentCash: "cash", models.PaymentUPI: "UPI"}[method]),
 			})
 		}
 	}

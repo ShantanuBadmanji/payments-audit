@@ -9,6 +9,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { TransactionStatus } from '../../components/StatusBadge';
 import { addDays, formatDateTime, todayIn } from '../../lib/dates';
 import { formatMoney } from '../../lib/money';
+import { paidBySummary } from '../../lib/payments';
 import { TransactionDrawer } from './TransactionDrawer';
 
 const STATUS_OPTIONS = [
@@ -16,6 +17,13 @@ const STATUS_OPTIONS = [
   { value: 'PENDING', label: 'Has pending items' },
   { value: 'FULFILLED', label: 'Has fulfilled items' },
   { value: 'FAILED', label: 'Has failed items' },
+];
+
+const PAYMENT_OPTIONS = [
+  { value: '', label: 'Any way' },
+  { value: 'CASH', label: 'Cash' },
+  { value: 'UPI', label: 'UPI' },
+  { value: 'CREDIT', label: 'Used customer credit' },
 ];
 
 /** "Espresso ×2, Croissant" */
@@ -29,13 +37,14 @@ export default function TransactionsPage() {
   const today = todayIn(tz);
   const [range, setRange] = useState<DatesRangeValue<string>>([today, today]);
   const [status, setStatus] = useState<TransactionFilter['status']>('');
+  const [payment, setPayment] = useState<TransactionFilter['payment']>('');
   const [showDeprecated, setShowDeprecated] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
 
   // While the second date is being picked the range is half-open; keep
   // querying the single picked day until it is complete.
   const [start, end] = [range[0] ?? '', range[1] ?? range[0] ?? ''];
-  const filter: TransactionFilter = { start, end, status, deprecated: showDeprecated ? 'include' : '' };
+  const filter: TransactionFilter = { start, end, status, payment, deprecated: showDeprecated ? 'include' : '' };
   const list = useTransactionList(filter);
   const rows = list.data?.pages.flatMap((p) => p.items) ?? [];
   const openRow = rows.find((t) => t.id === openId);
@@ -68,6 +77,14 @@ export default function TransactionsPage() {
           allowDeselect={false}
           w={{ base: '100%', xs: 200 }}
         />
+        <Select
+          label="Paid by"
+          data={PAYMENT_OPTIONS}
+          value={payment}
+          onChange={(v) => setPayment((v ?? '') as TransactionFilter['payment'])}
+          allowDeselect={false}
+          w={{ base: '100%', xs: 200 }}
+        />
         <Switch
           label="Show deprecated"
           checked={showDeprecated}
@@ -84,7 +101,7 @@ export default function TransactionsPage() {
         </Center>
       ) : rows.length === 0 ? (
         <Text c="dimmed" py="lg">
-          No transactions for these dates.
+          No transactions match these filters.
         </Text>
       ) : (
         <Table.ScrollContainer minWidth={720}>
@@ -94,6 +111,7 @@ export default function TransactionsPage() {
                 <Table.Th>Time</Table.Th>
                 <Table.Th>Customer</Table.Th>
                 <Table.Th>Items</Table.Th>
+                <Table.Th>Paid by</Table.Th>
                 <Table.Th ta="right">Total</Table.Th>
                 <Table.Th>Status</Table.Th>
               </Table.Tr>
@@ -125,6 +143,7 @@ export default function TransactionsPage() {
                       {describeItems(t)}
                     </Text>
                   </Table.Td>
+                  <Table.Td style={{ whiteSpace: 'nowrap' }}>{paidBySummary(t)}</Table.Td>
                   <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
                     {formatMoney(t.total, t.currency)}
                   </Table.Td>

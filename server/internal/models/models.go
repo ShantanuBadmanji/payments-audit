@@ -214,6 +214,17 @@ const (
 	LineFailed    = "FAILED"
 )
 
+// How a customer paid at billing. The method covers what the customer paid
+// (Total - CreditApplied); customer credit is recorded separately.
+const (
+	PaymentCash = "CASH"
+	PaymentUPI  = "UPI"
+)
+
+// PaymentMethods lists the accepted methods, in display order. Input
+// validation tags (oneof=CASH UPI) must list the same values.
+var PaymentMethods = []string{PaymentCash, PaymentUPI}
+
 // LineItem is one item on a transaction. Name, price, group and tags are an
 // immutable snapshot of the item at the time it was added. LineID is stable
 // across edits so fulfillment can target a line without array indexes.
@@ -226,6 +237,10 @@ type LineItem struct {
 	Tags              []string `bson:"tags" json:"tags"`
 	Quantity          int64    `bson:"quantity" json:"quantity"`
 	FulfillmentStatus string   `bson:"fulfillmentStatus" json:"fulfillmentStatus"`
+	// CreditShare is the part of the transaction's CreditApplied that pays
+	// for this line (see Transaction.SplitCredit). Reports use it to break
+	// payments down by group, tag and item.
+	CreditShare int64 `bson:"creditShare,omitempty" json:"creditShare,omitempty"`
 	// DeliveredQty is how much has been handed over so far. A line is
 	// FULFILLED once it reaches Quantity. Lines recorded before partial
 	// delivery existed have no DeliveredQty; use Delivered().
@@ -270,6 +285,10 @@ func (l LineItem) Remaining() int64 {
 	return l.Quantity - l.DeliveredQty
 }
 
+// Paid is what the customer paid with PaymentMethod: the total less any
+// customer credit used.
+func (t *Transaction) Paid() int64 { return t.Total - t.CreditApplied }
+
 // Transaction is a recorded sale. It is never deleted: deprecating hides it
 // from lists and reports. Version increases on every write and guards edits
 // against lost updates.
@@ -283,7 +302,11 @@ type Transaction struct {
 	// CreditApplied is customer credit used to pay part of Total; the
 	// customer paid Total - CreditApplied. Total itself never shrinks:
 	// whatever isn't delivered comes back as credit.
-	CreditApplied    int64      `bson:"creditApplied" json:"creditApplied"`
+	CreditApplied int64 `bson:"creditApplied" json:"creditApplied"`
+	// PaymentMethod is how the customer paid the rest (PaymentCash or
+	// PaymentUPI). It is empty when credit covered everything, and on sales
+	// recorded before methods were.
+	PaymentMethod    string     `bson:"paymentMethod,omitempty" json:"paymentMethod,omitempty"`
 	Deprecated       bool       `bson:"deprecated" json:"deprecated"`
 	DeprecatedReason string     `bson:"deprecatedReason,omitempty" json:"deprecatedReason,omitempty"`
 	DeprecatedAt     *time.Time `bson:"deprecatedAt,omitempty" json:"deprecatedAt,omitempty"`

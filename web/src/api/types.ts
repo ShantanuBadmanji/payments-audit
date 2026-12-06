@@ -113,6 +113,9 @@ export interface ItemFacets {
 
 export type FulfillmentStatus = 'PENDING' | 'FULFILLED' | 'FAILED';
 
+/** How a customer paid at billing (for the part credit didn't cover). */
+export type PaymentMethod = 'CASH' | 'UPI';
+
 /** One item on a transaction: an immutable snapshot of the item at sale time. */
 export interface LineItem {
   lineId: string;
@@ -123,6 +126,8 @@ export interface LineItem {
   tags: string[];
   quantity: number;
   fulfillmentStatus: FulfillmentStatus;
+  /** The part of the order's credit that paid for this line (split in proportion to line value). */
+  creditShare?: number;
   /** Handed over so far (FULFILLED lines from before partial delivery have 0: use `delivered`). */
   deliveredQty: number;
   /** Undelivered quantity that was closed as short and credited to the customer. */
@@ -183,6 +188,8 @@ export interface Transaction {
   total: number;
   /** Customer credit used to pay part of the total; they paid total - creditApplied. */
   creditApplied: number;
+  /** How they paid the rest. Absent when credit covered everything, and on sales from before methods were recorded. */
+  paymentMethod?: PaymentMethod;
   deprecated: boolean;
   deprecatedReason?: string;
   deprecatedAt?: string;

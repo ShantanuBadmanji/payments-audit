@@ -159,6 +159,7 @@ export function makeTransaction(overrides: Partial<Transaction> = {}): Transacti
     currency: 'USD',
     total: lineItems.reduce((s, l) => s + l.price * l.quantity, 0),
     creditApplied: 0,
+    paymentMethod: 'CASH',
     deprecated: false,
     version: 1,
     createdAt: '2026-03-08T04:30:00Z',

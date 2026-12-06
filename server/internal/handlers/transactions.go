@@ -23,7 +23,7 @@ func (h *Transactions) List(w http.ResponseWriter, r *http.Request) {
 	page, err := h.Svc.List(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.TransactionQuery{
 		Start: q.Get("start"), End: q.Get("end"), Status: q.Get("status"),
 		CustomerID: q.Get("customerId"), Deprecated: q.Get("deprecated"), Shortfall: q.Get("shortfall"),
-		Order: q.Get("order"), After: q.Get("after"), Limit: limit,
+		Payment: q.Get("payment"), Order: q.Get("order"), After: q.Get("after"), Limit: limit,
 	})
 	if err != nil {
 		httpx.Error(w, r, err)
@@ -39,6 +39,7 @@ func (h *Transactions) Count(w http.ResponseWriter, r *http.Request) {
 	n, err := h.Svc.Count(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.TransactionQuery{
 		Start: q.Get("start"), End: q.Get("end"), Status: q.Get("status"),
 		CustomerID: q.Get("customerId"), Deprecated: q.Get("deprecated"), Shortfall: q.Get("shortfall"),
+		Payment: q.Get("payment"),
 	})
 	if err != nil {
 		httpx.Error(w, r, err)

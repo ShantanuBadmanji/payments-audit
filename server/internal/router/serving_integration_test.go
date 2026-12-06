@@ -38,7 +38,7 @@ func TestServingAndCredit(t *testing.T) {
 			ls = append(ls, fmt.Sprintf(`{"itemId":%q,"quantity":%d}`, itemQty[i], itemQty[i+1]))
 		}
 		return e.expect(201, "POST", "/api/v1/transactions",
-			fmt.Sprintf(`{"customerId":%q,"lines":[%s]%s}`, alice, strings.Join(ls, ","), extra), who)
+			fmt.Sprintf(`{"customerId":%q,"lines":[%s],"paymentMethod":"UPI"%s}`, alice, strings.Join(ls, ","), extra), who)
 	}
 
 	// 5 coffees are sold for 2500.
@@ -162,8 +162,34 @@ func TestServingAndCredit(t *testing.T) {
 	if num(r.body, "total") != 800 || num(r.body, "creditApplied") != 800 || balance() != 700 {
 		t.Fatalf("paid with credit: %v balance %d", r.body, balance())
 	}
+	// Credit covered it all, so no payment method is recorded (the one sent is ignored).
+	if r.body["paymentMethod"] != nil || num(lines(r)[0], "creditShare") != 800 {
+		t.Fatalf("credit-only sale: %v", r.body)
+	}
+	// Growing it gives the customer something to pay: how must be said.
+	grow := func(want int, extra string) resp {
+		return e.expect(want, "PATCH", "/api/v1/transactions/"+tea1, fmt.Sprintf(
+			`{"version":1,"lines":[{"lineId":%q,"quantity":1},{"itemId":%q,"quantity":1}]%s}`, lines(r)[0]["lineId"], coffee, extra), manager)
+	}
+	if g := grow(400, ""); str(g.body, "fields", "paymentMethod") == "" {
+		t.Fatalf("grown without a method: %v", g.body)
+	}
+	// The credit is split again across both lines: 800 × 800/1300 and 800 × 500/1300.
+	if g := grow(200, `,"paymentMethod":"CASH"`); g.body["paymentMethod"] != "CASH" || num(g.body, "total") != 1300 ||
+		num(lines(g)[0], "creditShare") != 492 || num(lines(g)[1], "creditShare") != 308 {
+		t.Fatalf("grown: %v", g.body)
+	}
+	// A wrong method can be corrected, but not cleared; both are audited.
+	e.expect(400, "PATCH", "/api/v1/transactions/"+tea1, `{"version":2,"paymentMethod":""}`, manager)
+	e.expect(403, "PATCH", "/api/v1/transactions/"+tea1, `{"version":2,"paymentMethod":"UPI"}`, cashier)
+	if g := e.expect(200, "PATCH", "/api/v1/transactions/"+tea1, `{"version":2,"paymentMethod":"upi"}`, manager); g.body["paymentMethod"] != "UPI" {
+		t.Fatalf("corrected: %v", g.body)
+	}
+	if a := list(e.expect(200, "GET", "/api/v1/audit?entityId="+tea1, "", owner)); len(a) != 3 || a[0]["summary"] != "paid by cash → UPI" {
+		t.Fatalf("audit: %v", a)
+	}
 	// More than the balance is refused, and nothing changes.
-	big := fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":2}],"creditAmount":1600}`, alice, tea)
+	big := fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":2}],"creditAmount":1600,"paymentMethod":"CASH"}`, alice, tea)
 	if r := e.expect(409, "POST", "/api/v1/transactions", big, cashier); str(r.body, "fields", "creditAmount") == "" {
 		t.Fatalf("overdrawn: %v", r.body)
 	}

@@ -2,7 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { api, query } from './client';
 import { creditKeys } from './credit';
 import { customerKeys } from './customers';
-import type { AuditEntry, FulfillmentStatus, Page, Transaction } from './types';
+import type { AuditEntry, FulfillmentStatus, Page, PaymentMethod, Transaction } from './types';
 
 export interface TransactionFilter {
   /** YYYY-MM-DD in the org's timezone, inclusive. */
@@ -10,6 +10,8 @@ export interface TransactionFilter {
   end: string;
   status: '' | FulfillmentStatus;
   deprecated: '' | 'include' | 'only';
+  /** Paid this way, or (CREDIT) partly or wholly with customer credit. */
+  payment: '' | PaymentMethod | 'CREDIT';
 }
 
 export interface NewTransaction {
@@ -17,6 +19,8 @@ export interface NewTransaction {
   lines: { itemId: string; quantity: number }[];
   /** Customer credit (minor units) to pay part of the total with. */
   creditAmount?: number;
+  /** How the customer paid the rest; required unless credit covers everything. */
+  paymentMethod?: PaymentMethod;
 }
 
 /** An existing line (lineId) or a new one (itemId). */
@@ -40,6 +44,8 @@ export interface TransactionEdit {
   customerId?: string;
   /** The complete new list. An order only grows: quantities can go up and items can be added, never down. */
   lines?: LineEdit[];
+  /** Corrects how the customer paid; required when an order paid entirely with credit gets something to pay. */
+  paymentMethod?: PaymentMethod;
 }
 
 export const txnKeys = {

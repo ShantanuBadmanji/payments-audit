@@ -1,5 +1,6 @@
 import type { AuditAction, AuditEntity } from '../api/types';
 import { formatMoney } from './money';
+import { PAYMENT_LABELS, type PaymentSource } from './payments';
 
 export const ACTION_LABELS: Record<AuditAction, string> = {
   create: 'Created',
@@ -43,6 +44,8 @@ const FIELD_LABELS: Record<string, string> = {
   creditBalance: 'Credit balance',
   deliveredQty: 'Delivered',
   shortQty: 'Closed as short',
+  paymentMethod: 'Paid by',
+  creditShare: 'Paid with credit',
 };
 
 /** "displayName" → "Name", "deprecatedAt" → "Deprecated at". */
@@ -52,7 +55,7 @@ export function fieldLabel(field: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const MONEY_FIELDS = new Set(['price', 'total', 'creditApplied', 'creditBalance']);
+const MONEY_FIELDS = new Set(['price', 'total', 'creditApplied', 'creditBalance', 'creditShare']);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** A changed value as text; amounts in minor units are shown as money. */
@@ -61,6 +64,7 @@ export function formatChangeValue(field: string, v: unknown, currency: string, t
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   if (typeof v === 'number') return MONEY_FIELDS.has(field) ? formatMoney(v, currency) : String(v);
   if (typeof v === 'string') {
+    if (field === 'paymentMethod' && v in PAYMENT_LABELS) return PAYMENT_LABELS[v as PaymentSource];
     if (ISO_TIME.test(v)) {
       return new Intl.DateTimeFormat(undefined, { timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(v));
     }

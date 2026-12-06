@@ -59,12 +59,34 @@ describe('CounterPage credit', () => {
     expect(screen.getByText('−$3.00')).toBeInTheDocument();
     expect(screen.getByText('To pay')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Complete sale' }));
+    // Nothing is left to pay, so no payment method is asked for.
+    expect(screen.queryByRole('button', { name: /Cash/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Complete, paid with credit' }));
     await waitFor(() => expect(callsTo(fetchMock, 'POST', '/transactions')).toHaveLength(1));
     expect(callsTo(fetchMock, 'POST', '/transactions')[0].body).toEqual({
       customerId: 'c2',
       lines: [{ itemId: 'i1', quantity: 1 }],
       creditAmount: 300,
+    });
+  });
+
+  it('takes the rest by the chosen method when credit covers part', async () => {
+    const fetchMock = mockCounter(credit);
+    renderApp(<CounterPage />, { profile: cashier });
+    await pickAlice();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Iced Latte' }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Quantity of Iced Latte' }));
+    await userEvent.click(await screen.findByRole('option', { name: '3' }));
+    expect(await screen.findByText('−$10.00')).toBeInTheDocument();
+    expect(screen.getByText('$3.50')).toBeInTheDocument(); // 13.50 - 10.00
+
+    await userEvent.click(screen.getByRole('button', { name: 'UPI: complete the sale' }));
+    await waitFor(() => expect(callsTo(fetchMock, 'POST', '/transactions')).toHaveLength(1));
+    expect(callsTo(fetchMock, 'POST', '/transactions')[0].body).toEqual({
+      customerId: 'c2',
+      lines: [{ itemId: 'i2', quantity: 3 }],
+      creditAmount: 1000,
+      paymentMethod: 'UPI',
     });
   });
 
@@ -76,9 +98,10 @@ describe('CounterPage credit', () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: /Use Alice Smith's credit/ }));
     expect(screen.queryByText('Credit used')).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Complete sale' }));
+    await userEvent.click(screen.getByRole('button', { name: 'UPI: complete the sale' }));
     await waitFor(() => expect(callsTo(fetchMock, 'POST', '/transactions')).toHaveLength(1));
     expect(callsTo(fetchMock, 'POST', '/transactions')[0].body).not.toHaveProperty('creditAmount');
+    expect(callsTo(fetchMock, 'POST', '/transactions')[0].body).toHaveProperty('paymentMethod', 'UPI');
   });
 
   it('offers nothing when the customer has no credit', async () => {
@@ -111,7 +134,8 @@ describe('CounterPage', () => {
     const order = screen.getByRole('region', { name: 'Current order' });
     expect(within(order).getByText('$19.50')).toBeInTheDocument(); // 2 × 3.00 + 3 × 4.50
 
-    await userEvent.click(screen.getByRole('button', { name: 'Complete sale' }));
+    // One tap says how it was paid and records the sale.
+    await userEvent.click(screen.getByRole('button', { name: 'Cash: complete the sale' }));
     await waitFor(() => expect(within(order).getByText('Tap items to add them.')).toBeInTheDocument());
     expect(callsTo(fetchMock, 'POST', '/transactions')[0].body).toEqual({
       customerId: 'c2',
@@ -119,6 +143,7 @@ describe('CounterPage', () => {
         { itemId: 'i1', quantity: 2 },
         { itemId: 'i2', quantity: 3 },
       ],
+      paymentMethod: 'CASH',
     });
     // Ready for the next customer.
     expect(screen.getByRole('textbox', { name: 'Customer' })).toHaveValue('');
@@ -140,8 +165,19 @@ describe('CounterPage', () => {
     mockCounter();
     renderApp(<CounterPage />, { profile: cashier });
     await userEvent.click(await screen.findByRole('button', { name: 'Add Espresso' }));
-    expect(screen.getByRole('button', { name: 'Complete sale' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cash: complete the sale' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'UPI: complete the sale' })).toBeDisabled();
     expect(screen.getByText('Choose a customer to complete the sale.')).toBeInTheDocument();
+  });
+
+  it('completes from the keyboard: Ctrl+Enter for cash, with Shift for UPI', async () => {
+    const fetchMock = mockCounter();
+    renderApp(<CounterPage />, { profile: cashier });
+    await pickAlice();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Espresso' }));
+    await userEvent.keyboard('{Control>}{Shift>}{Enter}{/Shift}{/Control}');
+    await waitFor(() => expect(callsTo(fetchMock, 'POST', '/transactions')).toHaveLength(1));
+    expect(callsTo(fetchMock, 'POST', '/transactions')[0].body).toHaveProperty('paymentMethod', 'UPI');
   });
 
   it('adds the first matching item on Enter and filters by group', async () => {
@@ -166,7 +202,7 @@ describe('CounterPage', () => {
     renderApp(<CounterPage />, { profile: cashier });
     await pickAlice();
     await userEvent.click(await screen.findByRole('button', { name: 'Add Espresso' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Complete sale' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cash: complete the sale' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('No longer available: Espresso');
   });
 });

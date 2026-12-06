@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -84,5 +85,43 @@ func TestAssemble(t *testing.T) {
 	}
 	if noDays := Assemble(res, p, "USD", false); noDays[0].Days != nil {
 		t.Error("days requested off")
+	}
+}
+
+func TestAssemblePayments(t *testing.T) {
+	p, _ := NewPeriod("2026-03-01", "2026-03-01", time.UTC)
+	res := &store.SummaryResult{
+		Totals: []store.SummaryRow{
+			{Currency: "INR", Transactions: 4, Total: 1000,
+				Paid:   map[string]int64{"CASH": 300, "UPI": 650, "CREDIT": 50},
+				Orders: map[string]int64{"CASH": 1, "UPI": 3, "CREDIT": 1}},
+			{Currency: "USD", Transactions: 1, Total: 200, Paid: map[string]int64{"NONE": 200}, Orders: map[string]int64{"NONE": 1}},
+		},
+		Groups: []store.SummaryRow{
+			{Currency: "INR", Key: "b2", Name: "Tea", Group: "drinks", Total: 400, Paid: map[string]int64{"UPI": 380, "CREDIT": 20}},
+			{Currency: "INR", Key: "a1", Name: "Coffee", Group: "drinks", Total: 600, Paid: map[string]int64{"CASH": 300, "UPI": 270, "CREDIT": 30}},
+		},
+	}
+	out := Assemble(res, p, "INR", false)
+	row := func(r PaymentRow) string { return fmt.Sprintf("%s:%d:%d", r.Method, r.Transactions, r.Amount) }
+	var got []string
+	for _, r := range out[0].Payments {
+		got = append(got, row(r))
+	}
+	// Every method is listed; credit only when used; unrecorded only when present.
+	if strings.Join(got, ",") != "CASH:1:300,UPI:3:650,CREDIT:1:50" {
+		t.Errorf("INR payments = %v", got)
+	}
+	got = nil
+	for _, r := range out[1].Payments {
+		got = append(got, row(r))
+	}
+	if strings.Join(got, ",") != "CASH:0:0,UPI:0:0,NONE:1:200" {
+		t.Errorf("USD payments = %v", got)
+	}
+	// Rows carry every source, zeros included, and item names.
+	coffee := out[0].Groups[0]
+	if coffee.Name != "Coffee" || coffee.Group != "drinks" || len(coffee.PaidWith) != 4 || coffee.PaidWith["NONE"] != 0 || coffee.PaidWith["CREDIT"] != 30 {
+		t.Errorf("coffee row = %+v", coffee)
 	}
 }

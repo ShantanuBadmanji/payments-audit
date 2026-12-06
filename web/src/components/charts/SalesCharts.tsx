@@ -2,6 +2,7 @@ import { AreaChart, BarChart } from '@mantine/charts';
 import { Table, Text } from '@mantine/core';
 import type { DaySales, GroupBy, GroupRow } from '../../api/reports';
 import { formatCount, formatMajor, formatMajorCompact, formatMoney, toMajor } from '../../lib/money';
+import { breakdownLabels, rowName } from '../../lib/reports';
 import { ChartCard } from './ChartCard';
 
 // One series per chart, in the brand teal (validated: inside the lightness
@@ -18,10 +19,6 @@ function shortDate(date: string): string {
   return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
     new Date(`${date}T00:00:00Z`),
   );
-}
-
-export function groupName(key: string, groupBy: GroupBy): string {
-  return key === '' && groupBy === 'tags' ? 'Untagged' : key;
 }
 
 /** Sales per day as an area chart, with a table twin. */
@@ -91,7 +88,7 @@ export function SalesOverTime({ days, currency, title = 'Sales per day' }: { day
   );
 }
 
-/** Sales per group or tag as ranked bars (largest first), with a table twin. */
+/** Sales per group, tag or item as ranked bars (largest first), with a table twin. */
 export function SalesByGroup({
   groups,
   currency,
@@ -104,9 +101,10 @@ export function SalesByGroup({
   /** The currency's total, for shares (tag rows can add up to more). */
   total: number;
 }) {
-  const title = groupBy === 'tags' ? 'Sales by tag' : 'Sales by item group';
+  const { column } = breakdownLabels(groupBy);
+  const title = `Sales by ${column.toLowerCase()}`;
   // Groups arrive largest first; fold the tail so the chart stays readable.
-  const shown = groups.slice(0, MAX_BARS).map((g) => ({ label: groupName(g.key, groupBy), total: g.total }));
+  const shown = groups.slice(0, MAX_BARS).map((g) => ({ label: rowName(g, groupBy), total: g.total }));
   const rest = groups.slice(MAX_BARS);
   if (rest.length > 0) {
     shown.push({ label: `Other (${rest.length})`, total: rest.reduce((s, g) => s + g.total, 0) });
@@ -156,7 +154,7 @@ export function SalesByGroup({
           <Table striped>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{groupBy === 'tags' ? 'Tag' : 'Item group'}</Table.Th>
+                <Table.Th>{column}</Table.Th>
                 <Table.Th ta="right">Transactions</Table.Th>
                 <Table.Th ta="right">Sales</Table.Th>
                 <Table.Th ta="right">Share</Table.Th>
@@ -165,7 +163,7 @@ export function SalesByGroup({
             <Table.Tbody>
               {groups.map((g) => (
                 <Table.Tr key={g.key}>
-                  <Table.Td>{groupName(g.key, groupBy)}</Table.Td>
+                  <Table.Td>{rowName(g, groupBy)}</Table.Td>
                   <Table.Td ta="right" style={num}>
                     {formatCount(g.transactions)}
                   </Table.Td>

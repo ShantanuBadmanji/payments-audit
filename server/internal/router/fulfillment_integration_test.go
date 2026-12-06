@@ -30,7 +30,7 @@ func TestFulfillmentIntegration(t *testing.T) {
 	esp, cro, muf := item("Espresso"), item("Croissant"), item("Muffin")
 	cust := str(e.expect(201, "POST", "/api/v1/customers", `{"displayName":"Alice"}`, owner).body, "id")
 	r := e.expect(201, "POST", "/api/v1/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[
-		{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":1}]}`, cust, esp, cro, muf), cashier)
+		{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":1}],"paymentMethod":"CASH"}`, cust, esp, cro, muf), cashier)
 	txn := str(r.body, "id")
 	ls := lines(r)
 	espL, croL, mufL := ls[0]["lineId"].(string), ls[1]["lineId"].(string), ls[2]["lineId"].(string)
@@ -133,7 +133,7 @@ func TestPendingQueue(t *testing.T) {
 	cust := str(e.expect(201, "POST", "/api/v1/customers", `{"displayName":"Alice"}`, owner).body, "id")
 	var ids []string
 	for range 4 {
-		r := e.expect(201, "POST", "/api/v1/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, cust, item), owner)
+		r := e.expect(201, "POST", "/api/v1/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}],"paymentMethod":"CASH"}`, cust, item), owner)
 		ids = append(ids, str(r.body, "id"))
 	}
 	// The second is done, so it leaves the queue.
@@ -167,7 +167,7 @@ func TestPendingCount(t *testing.T) {
 	cust := str(e.expect(201, "POST", "/api/v1/customers", `{"displayName":"Alice"}`, owner).body, "id")
 	var ids []string
 	for range 4 {
-		r := e.expect(201, "POST", "/api/v1/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, cust, item), owner)
+		r := e.expect(201, "POST", "/api/v1/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}],"paymentMethod":"CASH"}`, cust, item), owner)
 		ids = append(ids, str(r.body, "id"))
 	}
 	// Two forgotten orders from earlier days, one of them since deprecated.

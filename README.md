@@ -107,11 +107,11 @@ Administration rules (the server enforces them; the UI explains them):
 | GET / PATCH | `/api/v1/items/{id}` | `items:read` / `items:write` |
 | DELETE | `/api/v1/items/{id}` | `items:delete`. Hard delete; transactions keep their own snapshot |
 
-| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&shortfall=&order=&after=&limit=` | `transactions:read`. `shortfall=open` lists orders with a request waiting for a cashier. Newest first, or oldest first with `order=oldest` (the Billing screen's pending queue). `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
-| GET | `/api/v1/transactions/count?start=&end=&status=&customerId=&deprecated=&shortfall=` | `transactions:read`. `{"count": n}` for the same filters as the list, across all pages |
-| POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}], creditAmount?}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency. `creditAmount` pays part of the total from the customer's credit (409 if they have less); the sale records it as `creditApplied` |
+| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&shortfall=&payment=&order=&after=&limit=` | `transactions:read`. `shortfall=open` lists orders with a request waiting for a cashier. `payment=CASH` or `UPI` lists orders paid that way, `payment=CREDIT` those paid partly or wholly with credit. Newest first, or oldest first with `order=oldest` (the Billing screen's pending queue). `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
+| GET | `/api/v1/transactions/count?start=&end=&status=&customerId=&deprecated=&shortfall=&payment=` | `transactions:read`. `{"count": n}` for the same filters as the list, across all pages |
+| POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}], creditAmount?, paymentMethod}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency. `creditAmount` pays part of the total from the customer's credit (409 if they have less); the sale records it as `creditApplied` and splits it across the lines (`creditShare`). `paymentMethod` (`CASH` or `UPI`) is how the rest was paid: required unless credit covers the whole total, and ignored then |
 | GET | `/api/v1/transactions/{id}` | `transactions:read` |
-| PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). An order only grows: quantities can be raised on PENDING lines and items added, but nothing is reduced or removed (409; close it as short instead). A stale `version` gets 409 with `details.currentVersion` |
+| PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?, paymentMethod?}`; `paymentMethod` corrects how the order was paid (audited; it can't be cleared) and is required when an edit gives an order paid entirely with credit something to pay; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). An order only grows: quantities can be raised on PENDING lines and items added, but nothing is reduced or removed (409; close it as short instead). A stale `version` gets 409 with `details.currentVersion` |
 | PATCH | `/api/v1/transactions/{id}/fulfillment` | `transactions:fulfill`. `{lines: [{lineId, status, from?}]}` with `PENDING`/`FULFILLED`/`FAILED`; all or nothing. `from` is the status the client showed: if the line has changed since, 409 names who changed it. See the rules below |
 | POST | `/api/v1/transactions/{id}/lines/{lineId}/deliver` | `transactions:serve`. `{quantity}`: records that many more were handed over (never more than is left). The line becomes FULFILLED when all are |
 | POST | `/api/v1/transactions/{id}/lines/{lineId}/short` | `transactions:serve`. `{reason}`: asks to close the undelivered rest as short. With `transactions:settle` it takes effect at once; otherwise it waits in the cashier's queue |
@@ -135,9 +135,9 @@ Administration rules (the server enforces them; the UI explains them):
 | PATCH | `/api/v1/platform/orgs/{id}` | Platform admins. `{status: "active" \| "suspended"}` |
 | GET | `/api/v1/platform/orgs/{id}/users` | Platform admins. To pick a new owner |
 | POST | `/api/v1/platform/orgs/{id}/transfer-ownership` | Platform admins. `{newOwnerId}`; recovery when the owner lost access |
-| GET | `/api/v1/reports/daily?date=&groupBy=&format=` | `reports:read`. One day (default today in the org's timezone). `groupBy=group` (default) or `tags`; `format=json` (default) or `xlsx` |
+| GET | `/api/v1/reports/daily?date=&groupBy=&format=` | `reports:read`. One day (default today in the org's timezone). `groupBy=item` (default), `group` or `tags`; `format=json` (default) or `xlsx`. Each currency has `payments` (what was paid by each method, with customer credit and unrecorded payments when there are any; they add up to the total) and every row has `paidWith`, the same split for that row |
 | GET | `/api/v1/reports/range?startDate=&endDate=&groupBy=&format=` | `reports:read`. Same for a range of up to 366 days, both dates inclusive |
-| GET | `/api/v1/dashboard/summary?range=7d\|30d&groupBy=` | `dashboard:read`. Totals per currency for the last 7 or 30 days (including today), the period before for comparison, a breakdown by group or tag, and `pendingOrders` |
+| GET | `/api/v1/dashboard/summary?range=7d\|30d&groupBy=` | `dashboard:read`. Totals per currency for the last 7 or 30 days (including today), the period before for comparison, the payment split, a breakdown by item, group or tag, and `pendingOrders` |
 | GET | `/api/v1/dashboard/chart?range=7d\|30d` | `dashboard:read`. Sales per day, one series per currency, with zeros for days without sales |
 
 Every create, update, deprecate and delete writes an `audit_logs` entry (with
@@ -157,14 +157,28 @@ Reports:
   change shows one block per currency, with the org's current currency first.
 - **Tags:** with `groupBy=tags`, a line counts under each of its tags (untagged
   lines under "Untagged"), so the tag rows can add up to more than the total.
+- **Items:** with `groupBy=item`, rows are keyed by item id and named as the item
+  was most recently sold in the period, so a renamed item stays one row.
+- **Payments:** the method is recorded per order and covers what the customer
+  paid; credit used is shown separately, so *Cash + UPI + Customer credit* equals
+  the total sold. To break payments down by group, tag or item, the credit used on
+  an order is split across its lines in proportion to their value (largest
+  remainder, so the shares add up exactly) and stored on each line when the order
+  is saved; the rest of a line counts under the order's method. Sales recorded
+  before payment methods show as *Not recorded*.
 - **Workbook layout:**
-  - The **Summary** sheet has one block per currency: a row per group, then an
+  - The **Summary** sheet has one block per currency: how customers paid, then a
+    row per group (or tag, or item) with fulfillment and payment columns, then an
     overall row.
+  - The **Payments** sheet lists every order with how it was paid (total, credit
+    used, paid, method), then a total per currency: the sheet to reconcile the
+    cash drawer and the UPI statement against.
   - With two or more groups (or tags), each gets its own sheet listing its line
     items: time in the org's timezone, transaction, customer, item, quantity,
-    unit price, line total, currency, status, who set the status, and who
-    recorded the sale. Each sheet ends with a total row per currency.
-  - With fewer groups, those lines are listed on the Summary sheet instead.
+    unit price, line total, credit used, paid by, currency, status, who set the
+    status, and who recorded the sale. Each sheet ends with a total row per currency.
+  - With fewer groups, or a breakdown by item, those lines are listed on the
+    Summary sheet instead.
 
 Fulfillment rules:
 
@@ -197,14 +211,20 @@ Delivery and credit rules:
   entries. It is in the org currency, never goes below zero and does not expire.
   Billing applies it automatically to the customer's next sale unless
   unticked; the sale then shows subtotal, credit used and amount to pay.
+- Every sale records how the customer paid what credit didn't cover: Billing
+  completes a sale with a **Cash** or **UPI** button (Ctrl/⌘+Enter for cash, with
+  Shift for UPI), so the method is always chosen, never a default. A sale paid
+  entirely with credit needs no method. Only `transactions:edit` can correct a
+  method afterwards, and the change is audited.
 - Removing (deprecating) a sale gives back any credit paid into it, and takes
   back the credit it issued, unless the customer has already spent that.
 - Reports: *Total sales* is what was sold. For each line, *fulfilled* counts what
   was delivered, *pending* what is still to deliver and *failed* what was closed
   as short and credited.
-- Existing orgs need `make sync-roles` (or `cd server && go run ./cmd/pamsctl sync-roles`)
-  once to gain the Server role and the new permissions on their system roles. It is
-  safe to run again.
+- After pulling an update, run `make upgrade` (or `cd server && go run ./cmd/pamsctl upgrade`)
+  once. It brings every org's system roles up to date (new roles, permissions and
+  descriptions) and fills in derived fields on existing data, such as each line's
+  share of the credit used on its order. It is safe to run again.
 
 The Billing screen (`/counter`) shows a pending queue that refreshes every
 15 s (polling, not change streams). It has one-tap fulfilled and can't-deliver buttons (the latter asks why, then closes the rest as short); fulfilled has Undo; the transaction

@@ -1,10 +1,11 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import type { PaymentSource } from '../lib/payments';
 import { api, download, query } from './client';
 
 // Amounts are in minor units of their currency; the server never sums
 // across currencies, and neither does the UI.
 
-export type GroupBy = 'group' | 'tags';
+export type GroupBy = 'group' | 'tags' | 'item';
 
 export interface Amounts {
   /** Distinct transactions with at least one of the counted lines. */
@@ -14,11 +15,28 @@ export interface Amounts {
   fulfilled: number;
   pending: number;
   failed: number;
+  /**
+   * The total split by how it was paid; every source is present. Credit used
+   * on an order is split across its lines in proportion to their value.
+   */
+  paidWith: Record<PaymentSource, number>;
 }
 
-/** One item group or tag; key "" means untagged lines. */
+/**
+ * One item group, tag or item; key "" means untagged lines. Item rows are
+ * keyed by item id and carry the item's latest name and group.
+ */
 export interface GroupRow extends Amounts {
   key: string;
+  name?: string;
+  group?: string;
+}
+
+/** What customers paid by one source, and in how many orders. */
+export interface PaymentRow {
+  method: PaymentSource;
+  transactions: number;
+  amount: number;
 }
 
 export interface DaySales {
@@ -29,6 +47,8 @@ export interface DaySales {
 
 export interface CurrencySummary extends Amounts {
   currency: string;
+  /** Every payment method, then credit and unrecorded payments if any; adds up to total. */
+  payments: PaymentRow[];
   groups: GroupRow[];
   days?: DaySales[];
 }

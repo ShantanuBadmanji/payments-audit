@@ -4,15 +4,17 @@ import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconFileSpreadsheet, IconRefresh } from '@tabler/icons-react';
 import { useId, useState } from 'react';
 import { isApiError } from '../../api/client';
-import { downloadReport, useReport, type CurrencySummary, type GroupBy, type ReportParams } from '../../api/reports';
+import { downloadReport, useReport, type Amounts, type CurrencySummary, type GroupBy, type ReportParams } from '../../api/reports';
 import { useAuth } from '../../auth/useAuth';
 import { PageHeader } from '../../components/PageHeader';
-import { groupName, SalesByGroup, SalesOverTime } from '../../components/charts/SalesCharts';
+import { PaymentSplit } from '../../components/charts/PaymentSplit';
+import { SalesByGroup, SalesOverTime } from '../../components/charts/SalesCharts';
 import { StatTile } from '../../components/charts/StatTile';
 import { StatusSplit } from '../../components/charts/StatusSplit';
 import { addDays, todayIn } from '../../lib/dates';
 import { formatCount, formatMoney } from '../../lib/money';
-import { GROUP_BY_OPTIONS, periodLabel } from '../../lib/reports';
+import { PAYMENT_LABELS, type PaymentSource } from '../../lib/payments';
+import { breakdownLabels, GROUP_BY_OPTIONS, periodLabel, rowName } from '../../lib/reports';
 
 const num = { fontVariantNumeric: 'tabular-nums' } as const;
 
@@ -25,9 +27,9 @@ export default function ReportsPage() {
   const tz = profile?.org?.timezone ?? 'UTC';
   const today = todayIn(tz);
   const [range, setRange] = useState<DatesRangeValue<string>>([today, today]);
-  const [groupBy, setGroupBy] = useState<GroupBy>('group');
+  const [groupBy, setGroupBy] = useState<GroupBy>('item');
   // The report shown; the inputs above apply when "Generate" is pressed.
-  const [applied, setApplied] = useState<ReportParams>({ start: today, end: today, groupBy: 'group' });
+  const [applied, setApplied] = useState<ReportParams>({ start: today, end: today, groupBy: 'item' });
   const [exporting, setExporting] = useState(false);
   const report = useReport(applied);
   const groupById = useId();
@@ -95,7 +97,7 @@ export default function ReportsPage() {
         />
         <Stack gap={4}>
           <Text size="sm" fw={500} id={groupById}>
-            Group by
+            Break down by
           </Text>
           <SegmentedControl
             value={groupBy}
@@ -157,12 +159,15 @@ function CurrencyReport({ summary: c, groupBy, titled }: { summary: CurrencySumm
           value={formatMoney(c.transactions > 0 ? Math.round(c.total / c.transactions) : 0, c.currency)}
         />
       </SimpleGrid>
-      <Card padding="md" component="section" aria-label={`Fulfillment status, ${c.currency}`}>
-        <Title order={3} size="h5" mb="sm">
-          By fulfillment status
-        </Title>
-        <StatusSplit amounts={c} currency={c.currency} />
-      </Card>
+      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+        <PaymentSplit payments={c.payments} currency={c.currency} total={c.total} />
+        <Card padding="md" component="section" aria-label={`Fulfillment status, ${c.currency}`}>
+          <Title order={3} size="h5" mb="sm">
+            By fulfillment status
+          </Title>
+          <StatusSplit amounts={c} currency={c.currency} />
+        </Card>
+      </SimpleGrid>
       <Grid gap="md">
         <Grid.Col span={{ base: 12, lg: days.length > 1 ? 5 : 12 }}>
           <SalesByGroup groups={c.groups} currency={c.currency} groupBy={groupBy} total={c.total} />
@@ -178,73 +183,95 @@ function CurrencyReport({ summary: c, groupBy, titled }: { summary: CurrencySumm
   );
 }
 
+type Columns = 'fulfillment' | 'payment';
+
 function GroupTable({ summary: c, groupBy }: { summary: CurrencySummary; groupBy: GroupBy }) {
+  const [columns, setColumns] = useState<Columns>('fulfillment');
+  const columnsId = useId();
   const money = (v: number) => formatMoney(v, c.currency);
-  const label = groupBy === 'tags' ? 'Tag' : 'Item group';
+  const { column: label, all } = breakdownLabels(groupBy);
+  const byItem = groupBy === 'item';
+  // A column per payment source this currency used: every method, plus
+  // credit and unrecorded payments when there are any.
+  const sources: PaymentSource[] = c.payments.map((p) => p.method);
+  const figures: { label: string; value: (a: Amounts) => number }[] =
+    columns === 'fulfillment'
+      ? [
+          { label: 'Fulfilled', value: (a) => a.fulfilled },
+          { label: 'Pending', value: (a) => a.pending },
+          { label: 'Failed', value: (a) => a.failed },
+        ]
+      : sources.map((src) => ({ label: PAYMENT_LABELS[src], value: (a: Amounts) => a.paidWith[src] ?? 0 }));
+  const cells = (a: Amounts, Cell: typeof Table.Td | typeof Table.Th) => (
+    <>
+      <Cell ta="right" style={num}>
+        {formatCount(a.transactions)}
+      </Cell>
+      <Cell ta="right" style={num}>
+        {formatCount(a.quantity)}
+      </Cell>
+      <Cell ta="right" style={num}>
+        {money(a.total)}
+      </Cell>
+      {figures.map((f) => (
+        <Cell key={f.label} ta="right" style={num}>
+          {money(f.value(a))}
+        </Cell>
+      ))}
+    </>
+  );
   return (
     <Card padding="md" component="section" aria-label={`Totals by ${label.toLowerCase()}, ${c.currency}`}>
-      <Title order={3} size="h5" mb="sm">
-        Totals by {label.toLowerCase()}
-      </Title>
-      <Table.ScrollContainer minWidth={640}>
+      <Group justify="space-between" align="flex-start" mb="sm">
+        <Title order={3} size="h5">
+          Totals by {label.toLowerCase()}
+        </Title>
+        <Group gap="xs">
+          <Text size="xs" c="dimmed" id={columnsId}>
+            Show
+          </Text>
+          <SegmentedControl
+            size="xs"
+            value={columns}
+            onChange={(v) => setColumns(v as Columns)}
+            data={[
+              { value: 'fulfillment', label: 'Fulfillment' },
+              { value: 'payment', label: 'Payment' },
+            ]}
+            aria-labelledby={columnsId}
+          />
+        </Group>
+      </Group>
+      <Table.ScrollContainer minWidth={byItem ? 760 : 640}>
         <Table striped verticalSpacing="xs">
           <Table.Thead>
             <Table.Tr>
               <Table.Th>{label}</Table.Th>
+              {byItem && <Table.Th>Group</Table.Th>}
               <Table.Th ta="right">Transactions</Table.Th>
               <Table.Th ta="right">Quantity</Table.Th>
               <Table.Th ta="right">Total</Table.Th>
-              <Table.Th ta="right">Fulfilled</Table.Th>
-              <Table.Th ta="right">Pending</Table.Th>
-              <Table.Th ta="right">Failed</Table.Th>
+              {figures.map((f) => (
+                <Table.Th key={f.label} ta="right">
+                  {f.label}
+                </Table.Th>
+              ))}
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
             {c.groups.map((g) => (
               <Table.Tr key={g.key}>
-                <Table.Td>{groupName(g.key, groupBy)}</Table.Td>
-                <Table.Td ta="right" style={num}>
-                  {formatCount(g.transactions)}
-                </Table.Td>
-                <Table.Td ta="right" style={num}>
-                  {formatCount(g.quantity)}
-                </Table.Td>
-                <Table.Td ta="right" style={num}>
-                  {money(g.total)}
-                </Table.Td>
-                <Table.Td ta="right" style={num}>
-                  {money(g.fulfilled)}
-                </Table.Td>
-                <Table.Td ta="right" style={num}>
-                  {money(g.pending)}
-                </Table.Td>
-                <Table.Td ta="right" style={num}>
-                  {money(g.failed)}
-                </Table.Td>
+                <Table.Td>{rowName(g, groupBy)}</Table.Td>
+                {byItem && <Table.Td>{g.group}</Table.Td>}
+                {cells(g, Table.Td)}
               </Table.Tr>
             ))}
           </Table.Tbody>
           <Table.Tfoot>
             <Table.Tr>
-              <Table.Th>{groupBy === 'tags' ? 'All lines' : 'All groups'}</Table.Th>
-              <Table.Th ta="right" style={num}>
-                {formatCount(c.transactions)}
-              </Table.Th>
-              <Table.Th ta="right" style={num}>
-                {formatCount(c.quantity)}
-              </Table.Th>
-              <Table.Th ta="right" style={num}>
-                {money(c.total)}
-              </Table.Th>
-              <Table.Th ta="right" style={num}>
-                {money(c.fulfilled)}
-              </Table.Th>
-              <Table.Th ta="right" style={num}>
-                {money(c.pending)}
-              </Table.Th>
-              <Table.Th ta="right" style={num}>
-                {money(c.failed)}
-              </Table.Th>
+              <Table.Th>{all}</Table.Th>
+              {byItem && <Table.Th />}
+              {cells(c, Table.Th)}
             </Table.Tr>
           </Table.Tfoot>
         </Table>
@@ -252,6 +279,11 @@ function GroupTable({ summary: c, groupBy }: { summary: CurrencySummary; groupBy
       {groupBy === 'tags' && (
         <Text size="xs" c="dimmed" mt="xs">
           A line with several tags counts under each of them, so the rows can add up to more than the total.
+        </Text>
+      )}
+      {columns === 'payment' && c.payments.some((p) => p.method === 'CREDIT') && (
+        <Text size="xs" c="dimmed" mt="xs">
+          Credit used on an order is split across its items in proportion to their value.
         </Text>
       )}
     </Card>

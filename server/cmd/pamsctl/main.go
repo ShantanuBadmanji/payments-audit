@@ -34,6 +34,7 @@ const usage = `pamsctl <command> [flags]
 Commands:
   ensure-indexes                      create collections and indexes
   create-superadmin -email E -name N  create a platform super admin
+  upgrade                             bring existing data up to date after an update (runs sync-roles, fills in derived fields)
   sync-roles                          bring every org's system roles up to date (permissions, descriptions, new presets)
   seed-demo                           create a demo org with one user per system role
   seed-history -owner EMAIL [-days N] backfill N days (default 29) of settled sales into an org
@@ -58,6 +59,13 @@ func main() {
 		err = withDB(ctx, func(*db.DB) error { fmt.Println("collections and indexes are up to date"); return nil })
 	case "create-superadmin":
 		err = createSuperAdmin(ctx, os.Args[2:])
+	case "upgrade":
+		err = withDB(ctx, func(d *db.DB) error {
+			if err := syncRoles(ctx, d); err != nil {
+				return err
+			}
+			return splitCredit(ctx, d)
+		})
 	case "sync-roles":
 		err = withDB(ctx, func(d *db.DB) error { return syncRoles(ctx, d) })
 	case "seed-demo":
@@ -245,7 +253,8 @@ func seedCatalog(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 		{{ItemID: bySlug["cappuccino"], Quantity: 3}},
 		{{ItemID: bySlug["paneer-wrap"], Quantity: 2}, {ItemID: bySlug["fresh-lime-soda"], Quantity: 2}},
 	} {
-		in := services.TransactionInput{CustomerID: custIDs[i%len(custIDs)], Lines: order}
+		in := services.TransactionInput{CustomerID: custIDs[i%len(custIDs)], Lines: order,
+			PaymentMethod: models.PaymentMethods[i%len(models.PaymentMethods)]}
 		if _, err := txns.Create(ctx, owner, in); err != nil {
 			return fmt.Errorf("transaction %d: %w", i+1, err)
 		}
@@ -281,6 +290,47 @@ func readPassword() (string, error) {
 		return "", errors.New("no password given (set PAMS_PASSWORD or pipe it on stdin)")
 	}
 	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// splitCredit fills in each line's share of the credit used on its order
+// (models.Transaction.SplitCredit) for orders saved before shares were
+// stored. It only touches derived fields, so versions and the audit log are
+// left alone. Safe to run again.
+func splitCredit(ctx context.Context, d *db.DB) error {
+	cur, err := d.Coll(db.CollTransactions).Find(ctx, bson.D{{Key: "creditApplied", Value: bson.D{{Key: "$gt", Value: 0}}}})
+	if err != nil {
+		return err
+	}
+	var txns []models.Transaction
+	if err := cur.All(ctx, &txns); err != nil {
+		return err
+	}
+	var updated, changed int
+	for i := range txns {
+		t := &txns[i]
+		if !t.SplitCredit() {
+			continue
+		}
+		// Guarded by version: an order changed meanwhile already has its
+		// shares, set by the change.
+		res, err := d.Coll(db.CollTransactions).UpdateOne(ctx,
+			bson.D{{Key: "_id", Value: t.ID}, {Key: "orgId", Value: t.OrgID}, {Key: "version", Value: t.Version}},
+			bson.D{{Key: "$set", Value: bson.D{{Key: "lineItems", Value: t.LineItems}}}})
+		if err != nil {
+			return fmt.Errorf("transaction %s: %w", t.ID.Hex(), err)
+		}
+		if res.ModifiedCount == 1 {
+			updated++
+		} else {
+			changed++
+		}
+	}
+	fmt.Printf("%d order(s) paid with credit: %d credit split(s) filled in", len(txns), updated)
+	if changed > 0 {
+		fmt.Printf(", %d changed meanwhile (run again)", changed)
+	}
+	fmt.Println()
+	return nil
 }
 
 // syncRoles makes each org's system roles match the current presets: roles

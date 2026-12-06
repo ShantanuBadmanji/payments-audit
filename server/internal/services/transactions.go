@@ -54,10 +54,15 @@ type TransactionInput struct {
 	// CreditAmount is customer credit (minor units) to pay part of the total
 	// with. Zero uses none. It can't exceed the total or the customer's balance.
 	CreditAmount int64 `json:"creditAmount" validate:"gte=0,lte=1000000000000000"`
+	// PaymentMethod is how the customer paid what credit didn't cover
+	// (models.PaymentMethods). It is required unless credit covers the
+	// whole total, and ignored then.
+	PaymentMethod string `json:"paymentMethod" validate:"omitempty,oneof=CASH UPI"`
 }
 
 func (in *TransactionInput) Normalize() {
 	in.CustomerID = strings.ToLower(strings.TrimSpace(in.CustomerID))
+	in.PaymentMethod = strings.ToUpper(strings.TrimSpace(in.PaymentMethod))
 	for i := range in.Lines {
 		in.Lines[i].ItemID = strings.ToLower(strings.TrimSpace(in.Lines[i].ItemID))
 	}
@@ -72,17 +77,23 @@ type LineEdit struct {
 }
 
 // TransactionEdit changes a transaction. Version must be the version the
-// client last saw. Lines, when given, is the complete new list: existing
-// lines left out are removed. Only PENDING lines can change or be removed.
+// client last saw. Lines, when given, is the complete new list (see
+// applyLineEdits: an order only grows). PaymentMethod corrects how the
+// customer paid; it is required when an edit gives an order paid entirely
+// with credit something to pay.
 type TransactionEdit struct {
-	Version    *int64      `json:"version" validate:"required"`
-	CustomerID *string     `json:"customerId" validate:"omitnil,objectid"`
-	Lines      *[]LineEdit `json:"lines" validate:"omitnil,max=100,dive"`
+	Version       *int64      `json:"version" validate:"required"`
+	CustomerID    *string     `json:"customerId" validate:"omitnil,objectid"`
+	Lines         *[]LineEdit `json:"lines" validate:"omitnil,max=100,dive"`
+	PaymentMethod *string     `json:"paymentMethod" validate:"omitnil,oneof=CASH UPI"`
 }
 
 func (in *TransactionEdit) Normalize() {
 	if in.CustomerID != nil {
 		*in.CustomerID = strings.ToLower(strings.TrimSpace(*in.CustomerID))
+	}
+	if in.PaymentMethod != nil {
+		*in.PaymentMethod = strings.ToUpper(strings.TrimSpace(*in.PaymentMethod))
 	}
 	if in.Lines != nil {
 		for i := range *in.Lines {
@@ -128,6 +139,7 @@ type TransactionQuery struct {
 	CustomerID string
 	Deprecated string
 	Shortfall  string // "open": only transactions with a shortfall awaiting a cashier
+	Payment    string // CASH or UPI: paid that way; CREDIT: paid partly or wholly with credit
 	Order      string // "newest" (default) or "oldest"
 	After      string
 	Limit      int
@@ -217,6 +229,15 @@ func (s *TransactionService) storeQuery(ctx context.Context, orgID models.ID, q 
 		sq.ShortfallOpen = true
 	default:
 		fields["shortfall"] = "must be: open"
+	}
+	switch pm := strings.ToUpper(q.Payment); pm {
+	case "":
+	case models.PaymentCash, models.PaymentUPI:
+		sq.PaymentMethod = pm
+	case store.PaidWithCredit:
+		sq.CreditUsed = true
+	default:
+		fields["payment"] = "must be one of: CASH, UPI, CREDIT"
 	}
 	if q.CustomerID != "" {
 		id, err := bson.ObjectIDFromHex(q.CustomerID)
@@ -325,9 +346,19 @@ func (s *TransactionService) Create(ctx context.Context, p *authz.Principal, in 
 		return nil, apperr.Invalid(map[string]string{"creditAmount": "can't be more than the total"})
 	}
 	t.CreditApplied = in.CreditAmount
+	if t.Paid() > 0 {
+		if in.PaymentMethod == "" {
+			return nil, apperr.Invalid(map[string]string{"paymentMethod": "choose how the customer paid"})
+		}
+		t.PaymentMethod = in.PaymentMethod
+	}
+	t.SplitCredit()
 	summary := fmt.Sprintf("%s: %s (%s)", t.Customer.DisplayName, describeLines(lines), utils.FormatMinor(total, t.Currency))
 	if t.CreditApplied > 0 {
 		summary += fmt.Sprintf(", %s paid with credit", utils.FormatMinor(t.CreditApplied, t.Currency))
+	}
+	if t.PaymentMethod != "" {
+		summary += fmt.Sprintf(", %s by %s", utils.FormatMinor(t.Paid(), t.Currency), paymentLabels[t.PaymentMethod])
 	}
 	err = s.db.WithTxn(ctx, func(ctx context.Context) error {
 		if err := s.st.Transactions.Insert(ctx, t); err != nil {
@@ -421,7 +452,28 @@ func (s *TransactionService) Update(ctx context.Context, p *authz.Principal, id 
 				if next.Total, err = totalOf(lines); err != nil {
 					return err
 				}
+				next.SplitCredit()
 				changes = append(changes, lineChanges...)
+			}
+		}
+		// The method covers what the customer paid, so it only applies
+		// when credit didn't cover everything.
+		if next.Paid() > 0 {
+			method := next.PaymentMethod
+			if in.PaymentMethod != nil {
+				method = *in.PaymentMethod
+			}
+			if method == "" && cur.Paid() == 0 {
+				return apperr.Invalid(map[string]string{"paymentMethod": "the order now has something to pay: choose how the customer paid"})
+			}
+			switch {
+			case method == cur.PaymentMethod:
+			case cur.Paid() == 0:
+				next.PaymentMethod = method
+				changes = append(changes, fmt.Sprintf("%s to pay, by %s", utils.FormatMinor(next.Paid(), next.Currency), paymentLabels[method]))
+			default:
+				next.PaymentMethod = method
+				changes = append(changes, fmt.Sprintf("paid by %s → %s", paymentLabels[cur.PaymentMethod], paymentLabels[method]))
 			}
 		}
 		if len(changes) == 0 {

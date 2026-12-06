@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { makeDashboard } from '../../test/reports';
@@ -53,6 +53,17 @@ describe('DashboardPage', () => {
     const perDay = screen.getByRole('region', { name: 'Sales per day' });
     await userEvent.click(within(perDay).getByRole('radio', { name: 'Table' }));
     expect(within(perDay).getAllByRole('row')).toHaveLength(1 + 7);
+  });
+
+  it('shows how customers paid and breaks sales down by item unless asked otherwise', async () => {
+    const fetchMock = mockDashboard();
+    renderApp(<DashboardPage />, { profile: manager });
+    const payments = await screen.findByRole('region', { name: 'How customers paid' });
+    expect(within(payments).getByRole('img', { name: 'Paid by: Cash $250.00 (26%, 8 orders), UPI $700.00 (74%, 14 orders)' })).toBeInTheDocument();
+    expect(callsTo(fetchMock, 'GET', '/dashboard/summary')[0].url.searchParams.get('groupBy')).toBe('item');
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Item group' }));
+    await waitFor(() => expect(callsTo(fetchMock, 'GET', '/dashboard/summary').at(-1)!.url.searchParams.get('groupBy')).toBe('group'));
   });
 
   it('says so when there are no sales yet', async () => {

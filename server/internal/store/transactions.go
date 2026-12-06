@@ -88,7 +88,9 @@ type TxnQuery struct {
 	Deprecated string    // DeprecatedExclude (default), DeprecatedInclude or DeprecatedOnly
 	// ShortfallOpen keeps only transactions with a shortfall request awaiting a cashier.
 	ShortfallOpen bool
-	OldestFirst   bool // default is newest first; After follows the chosen order
+	PaymentMethod string // only transactions paid this way
+	CreditUsed    bool   // only transactions paid partly or wholly with customer credit
+	OldestFirst   bool   // default is newest first; After follows the chosen order
 	After         *TimeCursor
 	Limit         int
 }
@@ -155,6 +157,12 @@ func txnFilter(orgID models.ID, q TxnQuery) bson.D {
 	}
 	if !q.CustomerID.IsZero() {
 		f = append(f, bson.E{Key: "customer._id", Value: q.CustomerID})
+	}
+	if q.PaymentMethod != "" {
+		f = append(f, bson.E{Key: "paymentMethod", Value: q.PaymentMethod})
+	}
+	if q.CreditUsed {
+		f = append(f, bson.E{Key: "creditApplied", Value: bson.D{{Key: "$gt", Value: 0}}})
 	}
 	return f
 }

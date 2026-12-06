@@ -57,10 +57,10 @@ func TestTransactionsIntegration(t *testing.T) {
 	// Create: repeated items merge, the server snapshots and totals, and the
 	// currency comes from the org.
 	r := post(201, "/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[
-		{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":2}]}`, alice, esp, cro, esp))
+		{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":1},{"itemId":%q,"quantity":2}],"paymentMethod":"cash"}`, alice, esp, cro, esp))
 	txn := str(r.body, "id")
 	ls := lines(r)
-	if r.body["currency"] != "JPY" || num(r.body, "total") != 3*300+350 || num(r.body, "version") != 1 {
+	if r.body["currency"] != "JPY" || num(r.body, "total") != 3*300+350 || num(r.body, "version") != 1 || r.body["paymentMethod"] != "CASH" {
 		t.Fatalf("created: %v", r.body)
 	}
 	if len(ls) != 2 || ls[0]["name"] != "Espresso" || num(ls[0], "quantity") != 3 ||
@@ -81,10 +81,12 @@ func TestTransactionsIntegration(t *testing.T) {
 	// Input validation.
 	nobody := bson.NewObjectID().Hex()
 	for body, field := range map[string]string{
-		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, alice, nobody): "lines[0].itemId",
-		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":0}]}`, alice, esp):    "lines[0].quantity",
-		fmt.Sprintf(`{"customerId":%q,"lines":[]}`, alice):                                   "lines",
-		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, nobody, esp):   "customerId",
+		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, alice, nobody):                     "lines[0].itemId",
+		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":0}]}`, alice, esp):                        "lines[0].quantity",
+		fmt.Sprintf(`{"customerId":%q,"lines":[]}`, alice):                                                       "lines",
+		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, nobody, esp):                       "customerId",
+		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, alice, esp):                        "paymentMethod",
+		fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}],"paymentMethod":"CARD"}`, alice, esp): "paymentMethod",
 	} {
 		if r := post(400, "/transactions", body); str(r.body, "fields", field) == "" {
 			t.Errorf("%s: want error on %s, got %v", body, field, r.body)
@@ -248,7 +250,7 @@ func TestTransactionAccess(t *testing.T) {
 	ownerB, _ := e.signupOrg("owner@txb.test")
 	item := str(e.expect(201, "POST", "/api/v1/items", `{"name":"Tea","price":100,"group":"tea"}`, ownerA).body, "id")
 	cust := str(e.expect(201, "POST", "/api/v1/customers", `{"displayName":"Alice"}`, ownerA).body, "id")
-	body := fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, cust, item)
+	body := fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}],"paymentMethod":"UPI"}`, cust, item)
 	txn := str(e.expect(201, "POST", "/api/v1/transactions", body, ownerA).body, "id")
 	edit := `{"version":1,"lines":[]}`
 

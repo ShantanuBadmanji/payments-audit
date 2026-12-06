@@ -32,7 +32,7 @@ type ReportQuery struct {
 	Daily              bool
 	Date               string
 	StartDate, EndDate string
-	GroupBy            string // "group" (default) or "tags"
+	GroupBy            string // "item" (default), "group" or "tags"
 }
 
 // Report is the JSON form of a report; the workbook shows the same figures.
@@ -59,7 +59,7 @@ func (s *ReportService) scope(ctx context.Context, orgID models.ID, q ReportQuer
 	fields := map[string]string{}
 	groupBy, ok := parseGroupBy(q.GroupBy)
 	if !ok {
-		fields["groupBy"] = "must be one of: group, tags"
+		fields["groupBy"] = groupByError
 	}
 
 	start, end := q.StartDate, q.EndDate
@@ -101,14 +101,15 @@ func (s *ReportService) scope(ctx context.Context, orgID models.ID, q ReportQuer
 }
 
 func (s *ReportService) summarize(ctx context.Context, orgID models.ID, p analytics.Period, groupBy string, withDays bool) (*store.SummaryResult, error) {
-	q := store.SummaryQuery{From: p.From, To: p.To, ByTags: groupBy == analytics.GroupByTags}
+	q := store.SummaryQuery{From: p.From, To: p.To, By: groupBy}
 	if withDays {
 		q.Timezone = p.Loc.String()
 	}
 	return s.st.Transactions.Summarize(ctx, orgID, q)
 }
 
-// Report returns totals per currency, broken down by group or tag and by day.
+// Report returns totals per currency, broken down by payment method, by
+// group, tag or item, and by day.
 func (s *ReportService) Report(ctx context.Context, orgID models.ID, q ReportQuery) (*Report, error) {
 	sc, err := s.scope(ctx, orgID, q)
 	if err != nil {
@@ -145,6 +146,9 @@ func (s *ReportService) Workbook(ctx context.Context, p *authz.Principal, q Repo
 		GeneratedBy: p.Name,
 		Lines: func(fn func(*store.ReportLine) error) error {
 			return s.st.Transactions.EachReportLine(ctx, p.OrgID, sc.period.From, sc.period.To, fn)
+		},
+		Transactions: func(fn func(*store.ReportTxn) error) error {
+			return s.st.Transactions.EachReportTxn(ctx, p.OrgID, sc.period.From, sc.period.To, fn)
 		},
 	})
 	if errors.Is(err, export.ErrTooManyRows) {
@@ -213,7 +217,7 @@ func (s *ReportService) DashboardSummary(ctx context.Context, orgID models.ID, r
 	}
 	groupBy, ok := parseGroupBy(groupByParam)
 	if !ok {
-		return nil, apperr.Invalid(map[string]string{"groupBy": "must be one of: group, tags"})
+		return nil, apperr.Invalid(map[string]string{"groupBy": groupByError})
 	}
 	org, loc, err := s.orgAndZone(ctx, orgID)
 	if err != nil {
@@ -248,7 +252,10 @@ func (s *ReportService) DashboardSummary(ctx context.Context, orgID models.ID, r
 			i = len(out.Currencies)
 			index[c.Currency] = i
 			out.Currencies = append(out.Currencies, DashboardCurrency{
-				CurrencySummary: analytics.CurrencySummary{Currency: c.Currency, Groups: []analytics.GroupRow{}},
+				CurrencySummary: analytics.CurrencySummary{
+					Currency: c.Currency, Amounts: analytics.Amounts{PaidWith: map[string]int64{}},
+					Payments: []analytics.PaymentRow{}, Groups: []analytics.GroupRow{},
+				},
 			})
 		}
 		out.Currencies[i].Previous = c.Amounts
@@ -302,12 +309,14 @@ func (s *ReportService) orgAndZone(ctx context.Context, orgID models.ID) (*model
 	return org, loc, nil
 }
 
+const groupByError = "must be one of: item, group, tags"
+
 func parseGroupBy(v string) (string, bool) {
 	switch v {
-	case "", analytics.GroupByGroup:
-		return analytics.GroupByGroup, true
-	case analytics.GroupByTags:
-		return analytics.GroupByTags, true
+	case "":
+		return analytics.GroupByItem, true
+	case analytics.GroupByGroup, analytics.GroupByTags, analytics.GroupByItem:
+		return v, true
 	}
 	return "", false
 }

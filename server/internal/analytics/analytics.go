@@ -9,13 +9,16 @@ import (
 	"slices"
 	"time"
 
+	"pams/internal/models"
 	"pams/internal/store"
 	"pams/internal/utils"
 )
 
+// Breakdowns: by item group, by tag, or by item.
 const (
-	GroupByGroup = "group"
-	GroupByTags  = "tags"
+	GroupByGroup = store.ByGroup
+	GroupByTags  = store.ByTags
+	GroupByItem  = store.ByItem
 	// MaxDays caps report ranges.
 	MaxDays = 366
 )
@@ -71,17 +74,50 @@ type Amounts struct {
 	Fulfilled    int64 `json:"fulfilled"`
 	Pending      int64 `json:"pending"`
 	Failed       int64 `json:"failed"`
+	// PaidWith splits Total by payment source (store.PaymentSources), every
+	// source present. Credit used on an order is split across its lines in
+	// proportion to their value.
+	PaidWith map[string]int64 `json:"paidWith"`
 }
 
 func amountsOf(r store.SummaryRow) Amounts {
-	return Amounts{Transactions: r.Transactions, Quantity: r.Quantity, Total: r.Total,
-		Fulfilled: r.Fulfilled, Pending: r.Pending, Failed: r.Failed}
+	a := Amounts{Transactions: r.Transactions, Quantity: r.Quantity, Total: r.Total,
+		Fulfilled: r.Fulfilled, Pending: r.Pending, Failed: r.Failed, PaidWith: map[string]int64{}}
+	for _, src := range store.PaymentSources() {
+		a.PaidWith[src] = r.Paid[src]
+	}
+	return a
 }
 
-// GroupRow is one item group or tag. Key "" means untagged lines.
+// GroupRow is one item group, tag or item. Key "" means untagged lines.
+// Item rows are keyed by item id and carry the item's latest name and group.
 type GroupRow struct {
-	Key string `json:"key"`
+	Key   string `json:"key"`
+	Name  string `json:"name,omitempty"`
+	Group string `json:"group,omitempty"`
 	Amounts
+}
+
+// PaymentRow is how much was paid by one source (a payment method,
+// "CREDIT" or "NONE" for sales without a recorded method) and in how many
+// orders.
+type PaymentRow struct {
+	Method       string `json:"method"`
+	Transactions int64  `json:"transactions"`
+	Amount       int64  `json:"amount"`
+}
+
+// payments lists every payment method, then credit and unrecorded
+// payments when there are any.
+func payments(r store.SummaryRow) []PaymentRow {
+	out := []PaymentRow{}
+	for _, src := range store.PaymentSources() {
+		row := PaymentRow{Method: src, Transactions: r.Orders[src], Amount: r.Paid[src]}
+		if row.Amount != 0 || slices.Contains(models.PaymentMethods, src) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 type Day struct {
@@ -94,8 +130,11 @@ type Day struct {
 type CurrencySummary struct {
 	Currency string `json:"currency"`
 	Amounts
-	Groups []GroupRow `json:"groups"`
-	Days   []Day      `json:"days,omitempty"`
+	// Payments adds up to Total: what customers paid by each method, and
+	// with credit.
+	Payments []PaymentRow `json:"payments"`
+	Groups   []GroupRow   `json:"groups"`
+	Days     []Day        `json:"days,omitempty"`
 }
 
 // Assemble shapes aggregation results into per-currency summaries. The
@@ -107,11 +146,11 @@ func Assemble(res *store.SummaryResult, p Period, orgCurrency string, withDays b
 	index := map[string]int{}
 	for _, t := range res.Totals {
 		index[t.Currency] = len(out)
-		out = append(out, CurrencySummary{Currency: t.Currency, Amounts: amountsOf(t), Groups: []GroupRow{}})
+		out = append(out, CurrencySummary{Currency: t.Currency, Amounts: amountsOf(t), Payments: payments(t), Groups: []GroupRow{}})
 	}
 	for _, g := range res.Groups {
 		if i, ok := index[g.Currency]; ok {
-			out[i].Groups = append(out[i].Groups, GroupRow{Key: g.Key, Amounts: amountsOf(g)})
+			out[i].Groups = append(out[i].Groups, GroupRow{Key: g.Key, Name: g.Name, Group: g.Group, Amounts: amountsOf(g)})
 		}
 	}
 	if withDays {
@@ -130,7 +169,7 @@ func Assemble(res *store.SummaryResult, p Period, orgCurrency string, withDays b
 	}
 	for i := range out {
 		slices.SortFunc(out[i].Groups, func(a, b GroupRow) int {
-			return cmp.Or(cmp.Compare(b.Total, a.Total), cmp.Compare(a.Key, b.Key))
+			return cmp.Or(cmp.Compare(b.Total, a.Total), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Key, b.Key))
 		})
 	}
 	SortCurrencies(out, orgCurrency, func(c CurrencySummary) string { return c.Currency })

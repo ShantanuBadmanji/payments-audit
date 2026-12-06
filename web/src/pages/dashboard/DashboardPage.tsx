@@ -12,6 +12,7 @@ import {
 import { useAuth } from '../../auth/useAuth';
 import { LoadError } from '../../components/LoadError';
 import { PageHeader } from '../../components/PageHeader';
+import { PaymentSplit } from '../../components/charts/PaymentSplit';
 import { SalesByGroup, SalesOverTime } from '../../components/charts/SalesCharts';
 import { StatTile } from '../../components/charts/StatTile';
 import { formatCount, formatMoney } from '../../lib/money';
@@ -27,7 +28,7 @@ const average = (total: number, count: number) => (count > 0 ? Math.round(total 
 export default function DashboardPage() {
   const { can } = useAuth();
   const [range, setRange] = useState<DashboardRange>('7d');
-  const [groupBy, setGroupBy] = useState<GroupBy>('group');
+  const [groupBy, setGroupBy] = useState<GroupBy>('item');
   const summary = useDashboardSummary(range, groupBy);
   const chart = useDashboardChart(range);
   const rangeId = useId();
@@ -155,6 +156,7 @@ function CurrencySection({
         />
         {pendingOrders !== undefined && <PendingTile count={pendingOrders} />}
       </SimpleGrid>
+      <PaymentSplit payments={c.payments} currency={c.currency} total={c.total} />
       <Grid gap="md">
         <Grid.Col span={{ base: 12, lg: 7 }}>
           {days ? (

@@ -22,18 +22,19 @@ import {
 } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
-import { IconAlertCircle, IconSearch, IconShoppingCartOff, IconX } from '@tabler/icons-react';
+import { IconAlertCircle, IconCash, IconQrcode, IconSearch, IconShoppingCartOff, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import { isApiError } from '../../api/client';
 import { useCredit } from '../../api/credit';
 import { useItemList } from '../../api/items';
 import { useCreateTransaction } from '../../api/transactions';
-import type { CustomerRef, Item, Transaction } from '../../api/types';
+import type { CustomerRef, Item, PaymentMethod, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { CustomerSelect } from '../../components/CustomerSelect';
 import { LoadError } from '../../components/LoadError';
 import { QuantitySelect } from '../../components/QuantitySelect';
 import { formatMoney } from '../../lib/money';
+import { PAYMENT_LABELS } from '../../lib/payments';
 import { matchesWords } from '../../lib/slug';
 import { TransactionDrawer } from '../transactions/TransactionDrawer';
 import classes from './CounterPage.module.css';
@@ -57,6 +58,8 @@ export default function CounterPage() {
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<Transaction | null>(null);
   const [useCreditOn, setUseCredit] = useState(true);
+  // The method of the sale being recorded, to show which button is busy.
+  const [paying, setPaying] = useState<PaymentMethod | 'CREDIT' | null>(null);
   const create = useCreateTransaction();
   // Credit from earlier undelivered items pays for this order first, unless
   // the cashier unticks it.
@@ -105,24 +108,32 @@ export default function CounterPage() {
   };
 
   const canComplete = customer !== null && cart.length > 0 && !create.isPending;
-  const complete = () => {
+  // One tap records the sale and how it was paid. With nothing to pay
+  // (credit covers it all) no method is needed.
+  const complete = (method: PaymentMethod) => {
     if (!canComplete) return;
     setError(null);
+    setPaying(toPay > 0 ? method : 'CREDIT');
     create.mutate(
       {
         customerId: customer.id,
         lines: cart.map((l) => ({ itemId: l.item.id, quantity: l.quantity })),
         ...(creditUsed > 0 && { creditAmount: creditUsed }),
+        ...(toPay > 0 && { paymentMethod: method }),
       },
       {
         onSuccess: (t) => {
+          const paid = t.total - t.creditApplied;
+          const byMethod = t.paymentMethod ? ` by ${PAYMENT_LABELS[t.paymentMethod]}` : '';
           notifications.show({
             color: 'teal',
             title: 'Sale recorded',
             message:
-              t.creditApplied > 0
-                ? `${formatMoney(t.total - t.creditApplied, t.currency)} to pay for ${t.customer.displayName} (${formatMoney(t.creditApplied, t.currency)} paid with credit)`
-                : `${formatMoney(t.total, t.currency)} for ${t.customer.displayName}`,
+              paid === 0
+                ? `${formatMoney(t.total, t.currency)} for ${t.customer.displayName}, paid with credit`
+                : t.creditApplied > 0
+                  ? `${formatMoney(paid, t.currency)}${byMethod} for ${t.customer.displayName} (${formatMoney(t.creditApplied, t.currency)} paid with credit)`
+                  : `${formatMoney(t.total, t.currency)}${byMethod} for ${t.customer.displayName}`,
           });
           reset();
         },
@@ -146,12 +157,19 @@ export default function CounterPage() {
             setError(isApiError(err) ? err.message : 'Could not record the sale. Please try again.');
           }
         },
+        onSettled: () => setPaying(null),
       },
     );
   };
-  // An empty ignore-list lets Ctrl/⌘+Enter fire while typing in a field;
-  // it stays off while an order's details are open on top of the counter.
-  useHotkeys([['mod+Enter', () => opened === null && complete()]], []);
+  // An empty ignore-list lets the shortcuts fire while typing in a field;
+  // they stay off while an order's details are open on top of the screen.
+  useHotkeys(
+    [
+      ['mod+Enter', () => opened === null && complete('CASH')],
+      ['mod+shift+Enter', () => opened === null && complete('UPI')],
+    ],
+    [],
+  );
 
   return (
     <Grid gap="lg">
@@ -246,11 +264,20 @@ export default function CounterPage() {
                   </Text>
                 </Stack>
               ) : (
-                <ScrollArea.Autosize mah="min(420px, 34vh)" type="auto">
+                <ScrollArea.Autosize
+                  mah="min(420px, 34vh)"
+                  type="auto"
+                  // Vertical only: long item names truncate instead of
+                  // widening the rows (Autosize sizes its content to min-content).
+                  scrollbars="y"
+                  styles={{ content: { minWidth: 0 } }}
+                >
                   <Stack gap="xs">
                     {cart.map((l) => (
-                      <Group key={l.item.id} wrap="nowrap" gap="xs" align="center">
-                        <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
+                      // On a narrow card the name takes its own row and
+                      // the controls wrap below it, rather than squeezing it.
+                      <Group key={l.item.id} wrap="wrap" gap="xs" align="center" style={{ rowGap: 4 }}>
+                        <Stack gap={0} style={{ flex: '1 1 96px', minWidth: 0 }}>
                           <Text size="sm" fw={500} truncate>
                             {l.item.name}
                           </Text>
@@ -258,22 +285,24 @@ export default function CounterPage() {
                             {formatMoney(l.item.price, currency)} each
                           </Text>
                         </Stack>
-                        <QuantitySelect
-                          label={`Quantity of ${l.item.name}`}
-                          value={l.quantity}
-                          onChange={(q) => setQuantity(l.item.id, q)}
-                        />
-                        <Text size="sm" w={80} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          {formatMoney(l.item.price * l.quantity, currency)}
-                        </Text>
-                        <ActionIcon
-                          variant="subtle"
-                          color="pamsSlate"
-                          aria-label={`Remove ${l.item.name}`}
-                          onClick={() => remove(l.item.id)}
-                        >
-                          <IconX size={16} />
-                        </ActionIcon>
+                        <Group wrap="nowrap" gap="xs" ml="auto">
+                          <QuantitySelect
+                            label={`Quantity of ${l.item.name}`}
+                            value={l.quantity}
+                            onChange={(q) => setQuantity(l.item.id, q)}
+                          />
+                          <Text size="sm" miw={56} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                            {formatMoney(l.item.price * l.quantity, currency)}
+                          </Text>
+                          <ActionIcon
+                            variant="subtle"
+                            color="pamsSlate"
+                            aria-label={`Remove ${l.item.name}`}
+                            onClick={() => remove(l.item.id)}
+                          >
+                            <IconX size={16} />
+                          </ActionIcon>
+                        </Group>
                       </Group>
                     ))}
                   </Stack>
@@ -315,13 +344,50 @@ export default function CounterPage() {
                   {error}
                 </Alert>
               )}
-              <Button size="lg" fullWidth disabled={!canComplete} loading={create.isPending} onClick={complete}>
-                Complete sale
-              </Button>
+              {cart.length > 0 && toPay === 0 ? (
+                <Button size="lg" fullWidth disabled={!canComplete} loading={paying === 'CREDIT'} onClick={() => complete('CASH')}>
+                  {creditUsed > 0 ? 'Complete, paid with credit' : 'Complete (nothing to pay)'}
+                </Button>
+              ) : (
+                <Stack gap={6}>
+                  <Text size="sm" fw={500} ta="center">
+                    Complete the sale: paid by
+                  </Text>
+                  <SimpleGrid cols={2} spacing="xs">
+                    <Button
+                      size="lg"
+                      leftSection={<IconCash size={20} aria-hidden />}
+                      disabled={!canComplete}
+                      loading={paying === 'CASH'}
+                      onClick={() => complete('CASH')}
+                      aria-label="Cash: complete the sale"
+                    >
+                      Cash
+                    </Button>
+                    <Button
+                      size="lg"
+                      leftSection={<IconQrcode size={20} aria-hidden />}
+                      disabled={!canComplete}
+                      loading={paying === 'UPI'}
+                      onClick={() => complete('UPI')}
+                      aria-label="UPI: complete the sale"
+                    >
+                      UPI
+                    </Button>
+                  </SimpleGrid>
+                </Stack>
+              )}
               <Text size="xs" c="dimmed" ta="center">
-                {customer === null ? 'Choose a customer to complete the sale.' : (
+                {customer === null ? (
+                  'Choose a customer to complete the sale.'
+                ) : toPay === 0 && cart.length > 0 ? (
                   <>
                     Shortcut: <Kbd size="xs">Ctrl</Kbd>/<Kbd size="xs">⌘</Kbd> + <Kbd size="xs">Enter</Kbd>
+                  </>
+                ) : (
+                  <>
+                    Cash: <Kbd size="xs">Ctrl</Kbd>/<Kbd size="xs">⌘</Kbd> + <Kbd size="xs">Enter</Kbd> · UPI: add{' '}
+                    <Kbd size="xs">Shift</Kbd>
                   </>
                 )}
               </Text>

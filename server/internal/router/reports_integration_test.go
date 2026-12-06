@@ -13,6 +13,7 @@ import (
 
 	"pams/internal/authz"
 	"pams/internal/db"
+	"pams/internal/models"
 )
 
 // setTxn overwrites fields of a stored transaction, e.g. to place it on
@@ -26,16 +27,22 @@ func (e testEnv) setTxn(txnHex string, set bson.D) {
 	}
 }
 
-// sale records a transaction through the API (itemQty alternates item ids
+// sale records a cash sale through the API (itemQty alternates item ids
 // and quantities) and returns its id and line ids.
 func (e testEnv) sale(who cookies, customer string, itemQty ...any) (string, []string) {
+	e.c.t.Helper()
+	return e.salePaid(who, customer, models.PaymentCash, itemQty...)
+}
+
+// salePaid is sale with a payment method.
+func (e testEnv) salePaid(who cookies, customer, method string, itemQty ...any) (string, []string) {
 	e.c.t.Helper()
 	var parts []string
 	for i := 0; i < len(itemQty); i += 2 {
 		parts = append(parts, fmt.Sprintf(`{"itemId":%q,"quantity":%d}`, itemQty[i], itemQty[i+1]))
 	}
 	r := e.expect(201, "POST", "/api/v1/transactions",
-		fmt.Sprintf(`{"customerId":%q,"lines":[%s]}`, customer, strings.Join(parts, ",")), who)
+		fmt.Sprintf(`{"customerId":%q,"lines":[%s],"paymentMethod":%q}`, customer, strings.Join(parts, ","), method), who)
 	var ids []string
 	for _, l := range lines(r) {
 		ids = append(ids, l["lineId"].(string))
@@ -67,6 +74,21 @@ func amounts(m map[string]any) string {
 		num(m, "fulfilled"), num(m, "pending"), num(m, "failed"))
 }
 
+// paidWith renders a row's payment split as "cash/upi/credit/none".
+func paidWith(m map[string]any) string {
+	pw, _ := m["paidWith"].(map[string]any)
+	return fmt.Sprintf("%d/%d/%d/%d", num(pw, "CASH"), num(pw, "UPI"), num(pw, "CREDIT"), num(pw, "NONE"))
+}
+
+// payments renders a currency's payment rows as "METHOD:orders:amount,...".
+func payments(m map[string]any) string {
+	var out []string
+	for _, p := range subList(m, "payments") {
+		out = append(out, fmt.Sprintf("%s:%d:%d", p["method"], num(p, "transactions"), num(p, "amount")))
+	}
+	return strings.Join(out, ",")
+}
+
 func TestReportsIntegration(t *testing.T) {
 	e := newIntegrationEnv(t)
 	owner, orgA := e.signupOrgWith("owner@rep.test", "USD", "America/New_York")
@@ -82,37 +104,52 @@ func TestReportsIntegration(t *testing.T) {
 	// 8 March 2026 is the DST change in New York (a 23-hour day).
 	ny, _ := time.LoadLocation("America/New_York")
 	at := func(day, hour, min int) time.Time { return time.Date(2026, 3, day, hour, min, 0, 0, ny) }
-	t1, l1 := e.sale(owner, alice, esp, 2, cro, 1)
+	t1, l1 := e.salePaid(owner, alice, models.PaymentUPI, esp, 2, cro, 1)
 	e.setTxn(t1, bson.D{{Key: "createdAt", Value: at(8, 23, 30)}}) // last minutes of the day
+	// The croissant isn't delivered: 350 of credit for Alice.
 	e.expect(200, "PATCH", "/api/v1/transactions/"+t1+"/fulfillment",
 		fmt.Sprintf(`{"lines":[{"lineId":%q,"status":"FULFILLED"},{"lineId":%q,"status":"FAILED"}]}`, l1[0], l1[1]), owner)
-	t2, _ := e.sale(owner, alice, lat, 1)
+	t2, _ := e.sale(owner, alice, lat, 1)                         // cash
 	e.setTxn(t2, bson.D{{Key: "createdAt", Value: at(8, 0, 30)}}) // first minutes
 	t3, _ := e.sale(owner, alice, esp, 5)
 	e.setTxn(t3, bson.D{{Key: "createdAt", Value: at(8, 12, 0)}})
 	e.expect(200, "POST", "/api/v1/transactions/"+t3+"/deprecate", `{"reason":"entered twice"}`, owner)
-	t4, _ := e.sale(owner, alice, esp, 1) // recorded before a currency change
-	e.setTxn(t4, bson.D{{Key: "createdAt", Value: at(8, 10, 0)}, {Key: "currency", Value: "EUR"}})
+	t4, _ := e.sale(owner, alice, esp, 1) // recorded before a currency change, and before payment methods
+	e.setTxn(t4, bson.D{{Key: "createdAt", Value: at(8, 10, 0)}, {Key: "currency", Value: "EUR"}, {Key: "paymentMethod", Value: ""}})
 	t5, _ := e.sale(owner, alice, cro, 1)
 	e.setTxn(t5, bson.D{{Key: "createdAt", Value: at(9, 0, 30)}}) // the next day
+	// The latte is renamed, then sold again: 100 of credit, 350 by UPI.
+	e.expect(200, "PATCH", "/api/v1/items/"+lat, `{"name":"Caffè Latte"}`, owner)
+	t6 := post("/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}],"creditAmount":100,"paymentMethod":"UPI"}`, alice, lat))
+	e.setTxn(t6, bson.D{{Key: "createdAt", Value: at(8, 15, 0)}})
 
 	// Daily report by group: org currency first, deprecated and next-day
 	// sales left out, currencies never mixed.
-	r := e.expect(200, "GET", "/api/v1/reports/daily?date=2026-03-08", "", owner)
+	r := e.expect(200, "GET", "/api/v1/reports/daily?date=2026-03-08&groupBy=group", "", owner)
 	cs := currencies(r)
 	if len(cs) != 2 || cs[0]["currency"] != "USD" || cs[1]["currency"] != "EUR" {
 		t.Fatalf("currencies: %v", r.body)
 	}
-	if got := amounts(cs[0]); got != "2/4/1400/600/450/350" {
+	if got := amounts(cs[0]); got != "3/5/1850/600/900/350" {
 		t.Errorf("USD totals = %s", got)
 	}
 	usdGroups := subList(cs[0], "groups")
-	if len(usdGroups) != 2 || usdGroups[0]["key"] != "coffee" || amounts(usdGroups[0]) != "2/3/1050/600/450/0" ||
+	if len(usdGroups) != 2 || usdGroups[0]["key"] != "coffee" || amounts(usdGroups[0]) != "3/4/1500/600/900/0" ||
 		usdGroups[1]["key"] != "bakery" || amounts(usdGroups[1]) != "1/1/350/0/0/350" {
 		t.Errorf("USD groups = %v", usdGroups)
 	}
 	if got := amounts(cs[1]); got != "1/1/300/0/300/0" {
 		t.Errorf("EUR totals = %s", got)
+	}
+	// Payments add up to the total sold, overall and on every row.
+	if got := payments(cs[0]); got != "CASH:1:450,UPI:2:1300,CREDIT:1:100" {
+		t.Errorf("USD payments = %s", got)
+	}
+	if got := paidWith(cs[0]) + " " + paidWith(usdGroups[0]) + " " + paidWith(usdGroups[1]); got != "450/1300/100/0 450/950/100/0 0/350/0/0" {
+		t.Errorf("USD paid with = %s", got)
+	}
+	if got := payments(cs[1]); got != "CASH:0:0,UPI:0:0,NONE:1:300" {
+		t.Errorf("EUR payments = %s (sales without a method are shown as such)", got)
 	}
 	if r.body["timezone"] != "America/New_York" || r.body["groupBy"] != "group" || len(subList(cs[0], "days")) != 1 {
 		t.Errorf("report meta: %v", r.body)
@@ -124,8 +161,39 @@ func TestReportsIntegration(t *testing.T) {
 	for _, g := range subList(currencies(r)[0], "groups") {
 		tags = append(tags, fmt.Sprintf("%s=%d", g["key"], num(g, "total")))
 	}
-	if strings.Join(tags, ",") != "hot=1050,milk=450,=350" {
+	if strings.Join(tags, ",") != "hot=1500,milk=900,=350" {
 		t.Errorf("tag rows = %v", tags)
+	}
+
+	// By item: keyed by item id, named as most recently sold.
+	r = e.expect(200, "GET", "/api/v1/reports/daily?date=2026-03-08&groupBy=item", "", owner)
+	var items []string
+	for _, g := range subList(currencies(r)[0], "groups") {
+		items = append(items, fmt.Sprintf("%s(%s)=%s %s", g["name"], g["group"], amounts(g), paidWith(g)))
+	}
+	if strings.Join(items, ", ") != "Caffè Latte(coffee)=2/2/900/0/900/0 450/350/100/0, Espresso(coffee)=1/2/600/600/0/0 0/600/0/0, Croissant(bakery)=1/1/350/0/0/350 0/350/0/0" {
+		t.Errorf("item rows = %v", items)
+	}
+	if g := subList(currencies(r)[0], "groups")[0]; g["key"] != lat || r.body["groupBy"] != "item" {
+		t.Errorf("item key = %v, groupBy %v", g["key"], r.body["groupBy"])
+	}
+
+	// The transaction list filters by how orders were paid.
+	byPayment := func(q string) string {
+		var ids []string
+		for _, tx := range list(e.expect(200, "GET", "/api/v1/transactions?payment="+q, "", owner)) {
+			ids = append(ids, tx["id"].(string))
+		}
+		return strings.Join(ids, ",")
+	}
+	if got := byPayment("UPI"); got != t1+","+t6 {
+		t.Errorf("paid by UPI = %s", got)
+	}
+	if got := byPayment("credit"); got != t6 {
+		t.Errorf("paid with credit = %s", got)
+	}
+	if r := e.expect(400, "GET", "/api/v1/transactions?payment=card", "", owner); str(r.body, "fields", "payment") == "" {
+		t.Errorf("bad payment filter: %v", r.body)
 	}
 
 	// Range: both days, every day listed.
@@ -135,7 +203,7 @@ func TestReportsIntegration(t *testing.T) {
 	for _, d := range subList(usd, "days") {
 		days = append(days, fmt.Sprintf("%s=%d", d["date"], num(d, "total")))
 	}
-	if num(usd, "total") != 1750 || strings.Join(days, ",") != "2026-03-08=1400,2026-03-09=350,2026-03-10=0" {
+	if num(usd, "total") != 2200 || strings.Join(days, ",") != "2026-03-08=1850,2026-03-09=350,2026-03-10=0" {
 		t.Errorf("range: total %d, days %v", num(usd, "total"), days)
 	}
 
@@ -153,10 +221,12 @@ func TestReportsIntegration(t *testing.T) {
 			t.Errorf("%s: want error on %s, got %v", path, field, r.body)
 		}
 	}
-	e.expect(200, "GET", "/api/v1/reports/daily", "", owner) // today by default
+	if r := e.expect(200, "GET", "/api/v1/reports/daily", "", owner); r.body["groupBy"] != "item" { // today, by item
+		t.Errorf("defaults: %v", r.body)
+	}
 
 	// Workbook export.
-	x := e.expect(200, "GET", "/api/v1/reports/daily?date=2026-03-08&format=xlsx", "", owner)
+	x := e.expect(200, "GET", "/api/v1/reports/daily?date=2026-03-08&groupBy=group&format=xlsx", "", owner)
 	if ct := x.header.Get("Content-Type"); !strings.Contains(ct, "spreadsheetml") {
 		t.Errorf("content type %q", ct)
 	}
@@ -168,12 +238,17 @@ func TestReportsIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer wb.Close()
-	if got := strings.Join(wb.GetSheetList(), ","); got != "Summary,bakery,coffee" {
+	if got := strings.Join(wb.GetSheetList(), ","); got != "Summary,Payments,bakery,coffee" {
 		t.Errorf("sheets = %s", got)
 	}
 	coffee, _ := wb.GetRows("coffee")
-	if len(coffee) != 1+3+2 || coffee[1][0] != "2026-03-08 00:30" || coffee[1][3] != "Latte" {
+	if len(coffee) != 1+4+2 || coffee[1][0] != "2026-03-08 00:30" || coffee[1][3] != "Latte" || coffee[1][10] != "Cash" {
 		t.Errorf("coffee sheet = %q", coffee)
+	}
+	pay, _ := wb.GetRows("Payments")
+	if len(pay) != 1+4+2 || pay[3][2] != "Alice" || strings.Join(pay[3][3:7], "|") != "UPI|4.50|1.00|3.50" ||
+		strings.Join(pay[2][3:7], "|") != "Not recorded|3.00|0.00|3.00" {
+		t.Errorf("payments sheet = %q", pay)
 	}
 
 	// Access and tenancy.
@@ -204,12 +279,12 @@ func TestDashboardIntegration(t *testing.T) {
 	today, todayLines := e.sale(owner, alice, esp, 2)
 	e.expect(200, "PATCH", "/api/v1/transactions/"+today+"/fulfillment",
 		fmt.Sprintf(`{"lines":[{"lineId":%q,"status":"FULFILLED"}]}`, todayLines[0]), owner)
-	recent, _ := e.sale(owner, alice, cro, 1)
+	recent, _ := e.salePaid(owner, alice, models.PaymentUPI, cro, 1)
 	e.setTxn(recent, bson.D{{Key: "createdAt", Value: time.Now().Add(-72 * time.Hour)}})
 	older, _ := e.sale(owner, alice, esp, 1)
 	e.setTxn(older, bson.D{{Key: "createdAt", Value: time.Now().Add(-240 * time.Hour)}})
 
-	r = e.expect(200, "GET", "/api/v1/dashboard/summary?range=7d", "", owner)
+	r = e.expect(200, "GET", "/api/v1/dashboard/summary?range=7d&groupBy=group", "", owner)
 	cs := currencies(r)
 	if len(cs) != 1 || amounts(cs[0]) != "2/3/950/600/350/0" {
 		t.Fatalf("7d summary: %v", r.body)
@@ -222,6 +297,13 @@ func TestDashboardIntegration(t *testing.T) {
 	}
 	if groups := subList(cs[0], "groups"); len(groups) != 2 || groups[0]["key"] != "coffee" {
 		t.Errorf("groups: %v", groups)
+	}
+	if got := payments(cs[0]); got != "CASH:1:600,UPI:1:350" {
+		t.Errorf("payments: %s", got)
+	}
+	r = e.expect(200, "GET", "/api/v1/dashboard/summary?range=7d&groupBy=item", "", owner)
+	if groups := subList(currencies(r)[0], "groups"); len(groups) != 2 || groups[0]["name"] != "Espresso" || groups[0]["key"] != esp {
+		t.Errorf("item groups: %v", groups)
 	}
 
 	r = e.expect(200, "GET", "/api/v1/dashboard/chart?range=30d", "", owner)

@@ -135,6 +135,7 @@ describe('TransactionsPage', () => {
   it('shows delivery progress, short items and what was paid with credit', async () => {
     const credited = makeTransaction({
       creditApplied: 500,
+      paymentMethod: 'UPI',
       lineItems: [
         makeLine({ lineId: 'l1', name: 'Coffee', price: 500, quantity: 5, fulfillmentStatus: 'FULFILLED', deliveredQty: 2, shortQty: 3 }),
         makeLine({ lineId: 'l2', name: 'Tea', price: 800, quantity: 4, deliveredQty: 1 }),
@@ -148,10 +149,36 @@ describe('TransactionsPage', () => {
     const drawer = await openDrawer();
     expect(within(drawer).getByText('2 of 5 delivered, 3 closed as short')).toBeInTheDocument();
     expect(within(drawer).getByText('1 of 4 delivered')).toBeInTheDocument();
-    // The sale total is what was sold; the credit used and what was paid follow it.
-    expect(within(drawer).getByText('Paid with credit')).toBeInTheDocument();
-    expect(within(drawer).getByText('−$5.00')).toBeInTheDocument();
-    expect(within(drawer).getByText('$57.00')).toBeInTheDocument();
+    // The sale total is what was sold; how it was paid follows it.
+    expect(within(within(drawer).getByText('Paid with credit').closest('tr')!).getByText('$5.00')).toBeInTheDocument();
+    expect(within(within(drawer).getByText('Paid by UPI').closest('tr')!).getByText('$52.00')).toBeInTheDocument();
+    // The list says it in a few words.
+    expect(screen.getByRole('cell', { name: 'UPI + credit' })).toBeInTheDocument();
+  });
+
+  it('filters by how orders were paid', async () => {
+    const fetchMock = mockTxns();
+    renderApp(<TransactionsPage />, { profile: cashier });
+    expect(await screen.findByRole('cell', { name: 'Cash' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('combobox', { name: 'Paid by' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'UPI' }));
+    await waitFor(() => expect(callsTo(fetchMock, 'GET', '/transactions').at(-1)!.url.searchParams.get('payment')).toBe('UPI'));
+  });
+
+  it('corrects how an order was paid', async () => {
+    const fetchMock = mockTxns({
+      'PATCH /transactions/t1': () => ({ status: 200, body: { ...txn, paymentMethod: 'UPI', version: 2 } }),
+    });
+    renderApp(<TransactionsPage />, { profile: manager });
+    const drawer = await openDrawer();
+    expect(within(drawer).getByText('Paid by Cash')).toBeInTheDocument();
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Edit' }));
+    const paidBy = within(drawer).getByRole('radiogroup', { name: 'Paid by' });
+    expect(within(paidBy).getByRole('radio', { name: 'Cash' })).toBeChecked();
+    await userEvent.click(within(paidBy).getByRole('radio', { name: 'UPI' }));
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(callsTo(fetchMock, 'PATCH', '/transactions/t1')).toHaveLength(1));
+    expect(callsTo(fetchMock, 'PATCH', '/transactions/t1')[0].body).toMatchObject({ version: 1, paymentMethod: 'UPI' });
   });
 
   it('deprecates only with a reason', async () => {
