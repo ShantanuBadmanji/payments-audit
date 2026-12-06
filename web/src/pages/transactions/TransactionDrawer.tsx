@@ -16,9 +16,10 @@ import {
   Timeline,
   Title,
   Tooltip,
+  VisuallyHidden,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { IconAlertCircle, IconBan, IconLock, IconPencil, IconX } from '@tabler/icons-react';
+import { IconAlertCircle, IconBan, IconChecks, IconLock, IconPencil, IconX } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { isApiError } from '../../api/client';
 import { useItemList } from '../../api/items';
@@ -33,10 +34,12 @@ import {
 import type { CustomerRef, FulfillmentStatus, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { CustomerSelect } from '../../components/CustomerSelect';
+import { canCorrectLine, CorrectionMenu, PendingLineActions, useFulfill, type Fulfill } from '../../components/Fulfillment';
 import { QuantitySelect } from '../../components/QuantitySelect';
 import { StatusBadge } from '../../components/StatusBadge';
-import { formatDateTime } from '../../lib/dates';
+import { formatDateTime, formatWhen } from '../../lib/dates';
 import { formatMoney } from '../../lib/money';
+import { useNow } from '../../lib/useNow';
 
 interface DrawerProps {
   id: string | null;
@@ -51,7 +54,12 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
   const txn = useTransaction(id, initial);
   const [editing, setEditing] = useState(false);
   const [deprecating, setDeprecating] = useState(false);
+  const fulfill = useFulfill();
+  const now = useNow();
   const t = txn.data;
+  const canFulfill = can('transactions:fulfill') && t !== undefined && !t.deprecated;
+  const pending = t?.lineItems.filter((l) => l.fulfillmentStatus === 'PENDING') ?? [];
+  const showAll = canFulfill && pending.length > 1;
 
   const close = () => {
     setEditing(false);
@@ -96,9 +104,31 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
             <EditTransaction txn={t} onDone={() => setEditing(false)} onReload={() => void txn.refetch()} />
           ) : (
             <>
-              <LinesTable txn={t} />
-              {!t.deprecated && (can('transactions:edit') || can('transactions:deprecate')) && (
+              <LinesTable
+                txn={t}
+                tz={tz}
+                actions={
+                  canFulfill
+                    ? { fulfill, canEdit: can('transactions:edit'), userId: profile?.user.id, now }
+                    : undefined
+                }
+              />
+              {!t.deprecated && (showAll || can('transactions:edit') || can('transactions:deprecate')) && (
                 <Group>
+                  {showAll && (
+                    <Button
+                      leftSection={<IconChecks size={16} />}
+                      disabled={pending.some((l) => fulfill.busy.has(l.lineId))}
+                      onClick={() =>
+                        fulfill.set(
+                          t,
+                          pending.map((l) => ({ lineId: l.lineId, status: 'FULFILLED', from: 'PENDING' })),
+                        )
+                      }
+                    >
+                      Mark all fulfilled
+                    </Button>
+                  )}
                   {can('transactions:edit') && (
                     <Button leftSection={<IconPencil size={16} />} variant="default" onClick={() => setEditing(true)}>
                       Edit
@@ -122,7 +152,14 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
   );
 }
 
-function LinesTable({ txn }: { txn: Transaction }) {
+interface LineActions {
+  fulfill: Fulfill;
+  canEdit: boolean;
+  userId: string | undefined;
+  now: number;
+}
+
+function LinesTable({ txn, tz, actions }: { txn: Transaction; tz: string; actions?: LineActions }) {
   return (
     <Table verticalSpacing="xs">
       <Table.Thead>
@@ -131,28 +168,52 @@ function LinesTable({ txn }: { txn: Transaction }) {
           <Table.Th ta="right">Qty</Table.Th>
           <Table.Th ta="right">Amount</Table.Th>
           <Table.Th>Status</Table.Th>
+          {actions && (
+            <Table.Th w={90}>
+              <VisuallyHidden>Actions</VisuallyHidden>
+            </Table.Th>
+          )}
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
-        {txn.lineItems.map((l) => (
-          <Table.Tr key={l.lineId}>
-            <Table.Td>
-              <Text size="sm" fw={500}>
-                {l.name}
-              </Text>
-              <Text size="xs" c="dimmed">
-                {formatMoney(l.price, txn.currency)} each · {l.group}
-              </Text>
-            </Table.Td>
-            <Table.Td ta="right">{l.quantity}</Table.Td>
-            <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {formatMoney(l.price * l.quantity, txn.currency)}
-            </Table.Td>
-            <Table.Td>
-              <StatusBadge status={l.fulfillmentStatus} />
-            </Table.Td>
-          </Table.Tr>
-        ))}
+        {txn.lineItems.map((l) => {
+          const busy = actions?.fulfill.busy.has(l.lineId) ?? false;
+          const set = (status: FulfillmentStatus) =>
+            actions?.fulfill.set(txn, [{ lineId: l.lineId, status, from: l.fulfillmentStatus }]);
+          return (
+            <Table.Tr key={l.lineId}>
+              <Table.Td>
+                <Text size="sm" fw={500}>
+                  {l.name}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {formatMoney(l.price, txn.currency)} each · {l.group}
+                </Text>
+              </Table.Td>
+              <Table.Td ta="right">{l.quantity}</Table.Td>
+              <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {formatMoney(l.price * l.quantity, txn.currency)}
+              </Table.Td>
+              <Table.Td>
+                <StatusBadge status={l.fulfillmentStatus} />
+                {l.fulfillmentStatus !== 'PENDING' && (
+                  <Text size="xs" c="dimmed" mt={2}>
+                    {l.updatedByName || 'unknown'}, {formatWhen(l.updatedAt, tz)}
+                  </Text>
+                )}
+              </Table.Td>
+              {actions && (
+                <Table.Td>
+                  {l.fulfillmentStatus === 'PENDING' ? (
+                    <PendingLineActions line={l} busy={busy} onSet={set} />
+                  ) : canCorrectLine(l, actions.userId, actions.canEdit, actions.now) ? (
+                    <CorrectionMenu line={l} busy={busy} onSet={set} />
+                  ) : null}
+                </Table.Td>
+              )}
+            </Table.Tr>
+          );
+        })}
       </Table.Tbody>
       <Table.Tfoot>
         <Table.Tr>
@@ -160,7 +221,7 @@ function LinesTable({ txn }: { txn: Transaction }) {
           <Table.Th ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
             {formatMoney(txn.total, txn.currency)}
           </Table.Th>
-          <Table.Th />
+          <Table.Th colSpan={actions ? 2 : 1} />
         </Table.Tr>
       </Table.Tfoot>
     </Table>

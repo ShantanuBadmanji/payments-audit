@@ -21,3 +21,25 @@ export function formatDateTime(iso: string, timeZone: string): string {
 export function formatTime(iso: string, timeZone: string): string {
   return new Intl.DateTimeFormat(undefined, { timeZone, timeStyle: 'short' }).format(new Date(iso));
 }
+
+/** "14:02" for today in timeZone, otherwise "5 Dec, 14:02". */
+export function formatWhen(iso: string, timeZone: string, now: Date = new Date()): string {
+  const at = new Date(iso);
+  if (todayIn(timeZone, at) === todayIn(timeZone, now)) return formatTime(iso, timeZone);
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(at);
+}
+
+/** How long ago iso was: "just now", "12 min ago", "3 h ago", "2 d ago". */
+export function formatAge(iso: string, now: number = Date.now()): string {
+  const min = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)} h ago`;
+  return `${Math.floor(min / (24 * 60))} d ago`;
+}

@@ -26,14 +26,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { isApiError } from '../../api/client';
 import { useItemList } from '../../api/items';
 import { useCreateTransaction } from '../../api/transactions';
-import type { CustomerRef, Item } from '../../api/types';
+import type { CustomerRef, Item, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { CustomerSelect } from '../../components/CustomerSelect';
 import { LoadError } from '../../components/LoadError';
 import { QuantitySelect } from '../../components/QuantitySelect';
 import { formatMoney } from '../../lib/money';
 import { matchesWords } from '../../lib/slug';
+import { TransactionDrawer } from '../transactions/TransactionDrawer';
 import classes from './CounterPage.module.css';
+import { PendingPanel } from './PendingPanel';
 
 interface CartLine {
   item: Item;
@@ -50,6 +52,7 @@ export default function CounterPage() {
   const [search, setSearch] = useState('');
   const [group, setGroup] = useState(ALL);
   const [error, setError] = useState<string | null>(null);
+  const [opened, setOpened] = useState<Transaction | null>(null);
   const create = useCreateTransaction();
 
   // The whole catalog is loaded once and filtered locally, so picking items
@@ -124,8 +127,9 @@ export default function CounterPage() {
       },
     );
   };
-  // An empty ignore-list lets Ctrl/⌘+Enter fire while typing in a field.
-  useHotkeys([['mod+Enter', complete]], []);
+  // An empty ignore-list lets Ctrl/⌘+Enter fire while typing in a field;
+  // it stays off while an order's details are open on top of the counter.
+  useHotkeys([['mod+Enter', () => opened === null && complete()]], []);
 
   return (
     <Grid gap="lg">
@@ -199,84 +203,88 @@ export default function CounterPage() {
       </Grid.Col>
 
       <Grid.Col span={{ base: 12, md: 5, lg: 4 }}>
-        <Card className={classes.cart} padding="md" component="section" aria-label="Current order">
-          <Stack gap="sm">
-            <Group justify="space-between">
-              <Title order={2} size="h4">
-                Order
-              </Title>
-              {cart.length > 0 && (
-                <Button variant="subtle" size="compact-sm" color="pamsSlate" onClick={() => setCart([])}>
-                  Clear
-                </Button>
-              )}
-            </Group>
-            {cart.length === 0 ? (
-              <Stack align="center" gap={4} py="lg">
-                <IconShoppingCartOff size={28} aria-hidden color="var(--color-text-muted)" />
-                <Text c="dimmed" size="sm">
-                  Tap items to add them.
-                </Text>
-              </Stack>
-            ) : (
-              <ScrollArea.Autosize mah={420} type="auto">
-                <Stack gap="xs">
-                  {cart.map((l) => (
-                    <Group key={l.item.id} wrap="nowrap" gap="xs" align="center">
-                      <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
-                        <Text size="sm" fw={500} truncate>
-                          {l.item.name}
-                        </Text>
-                        <Text size="xs" c="dimmed">
-                          {formatMoney(l.item.price, currency)} each
-                        </Text>
-                      </Stack>
-                      <QuantitySelect
-                        label={`Quantity of ${l.item.name}`}
-                        value={l.quantity}
-                        onChange={(q) => setQuantity(l.item.id, q)}
-                      />
-                      <Text size="sm" w={80} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        {formatMoney(l.item.price * l.quantity, currency)}
-                      </Text>
-                      <ActionIcon
-                        variant="subtle"
-                        color="pamsSlate"
-                        aria-label={`Remove ${l.item.name}`}
-                        onClick={() => remove(l.item.id)}
-                      >
-                        <IconX size={16} />
-                      </ActionIcon>
-                    </Group>
-                  ))}
+        <div className={classes.rail}>
+          <Card className={classes.cart} padding="md" component="section" aria-label="Current order">
+            <Stack gap="sm">
+              <Group justify="space-between">
+                <Title order={2} size="h4">
+                  Order
+                </Title>
+                {cart.length > 0 && (
+                  <Button variant="subtle" size="compact-sm" color="pamsSlate" onClick={() => setCart([])}>
+                    Clear
+                  </Button>
+                )}
+              </Group>
+              {cart.length === 0 ? (
+                <Stack align="center" gap={4} py="lg">
+                  <IconShoppingCartOff size={28} aria-hidden color="var(--color-text-muted)" />
+                  <Text c="dimmed" size="sm">
+                    Tap items to add them.
+                  </Text>
                 </Stack>
-              </ScrollArea.Autosize>
-            )}
-            <Divider />
-            <Group justify="space-between">
-              <Text fw={600}>Total</Text>
-              <Text fw={700} size="xl" style={{ fontVariantNumeric: 'tabular-nums' }} aria-live="polite">
-                {formatMoney(total, currency)}
-              </Text>
-            </Group>
-            {error && (
-              <Alert color="red" icon={<IconAlertCircle size={18} />} role="alert" p="xs">
-                {error}
-              </Alert>
-            )}
-            <Button size="lg" fullWidth disabled={!canComplete} loading={create.isPending} onClick={complete}>
-              Complete sale
-            </Button>
-            <Text size="xs" c="dimmed" ta="center">
-              {customer === null ? 'Choose a customer to complete the sale.' : (
-                <>
-                  Shortcut: <Kbd size="xs">Ctrl</Kbd>/<Kbd size="xs">⌘</Kbd> + <Kbd size="xs">Enter</Kbd>
-                </>
+              ) : (
+                <ScrollArea.Autosize mah="min(420px, 34vh)" type="auto">
+                  <Stack gap="xs">
+                    {cart.map((l) => (
+                      <Group key={l.item.id} wrap="nowrap" gap="xs" align="center">
+                        <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
+                          <Text size="sm" fw={500} truncate>
+                            {l.item.name}
+                          </Text>
+                          <Text size="xs" c="dimmed">
+                            {formatMoney(l.item.price, currency)} each
+                          </Text>
+                        </Stack>
+                        <QuantitySelect
+                          label={`Quantity of ${l.item.name}`}
+                          value={l.quantity}
+                          onChange={(q) => setQuantity(l.item.id, q)}
+                        />
+                        <Text size="sm" w={80} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {formatMoney(l.item.price * l.quantity, currency)}
+                        </Text>
+                        <ActionIcon
+                          variant="subtle"
+                          color="pamsSlate"
+                          aria-label={`Remove ${l.item.name}`}
+                          onClick={() => remove(l.item.id)}
+                        >
+                          <IconX size={16} />
+                        </ActionIcon>
+                      </Group>
+                    ))}
+                  </Stack>
+                </ScrollArea.Autosize>
               )}
-            </Text>
-          </Stack>
-        </Card>
+              <Divider />
+              <Group justify="space-between">
+                <Text fw={600}>Total</Text>
+                <Text fw={700} size="xl" style={{ fontVariantNumeric: 'tabular-nums' }} aria-live="polite">
+                  {formatMoney(total, currency)}
+                </Text>
+              </Group>
+              {error && (
+                <Alert color="red" icon={<IconAlertCircle size={18} />} role="alert" p="xs">
+                  {error}
+                </Alert>
+              )}
+              <Button size="lg" fullWidth disabled={!canComplete} loading={create.isPending} onClick={complete}>
+                Complete sale
+              </Button>
+              <Text size="xs" c="dimmed" ta="center">
+                {customer === null ? 'Choose a customer to complete the sale.' : (
+                  <>
+                    Shortcut: <Kbd size="xs">Ctrl</Kbd>/<Kbd size="xs">⌘</Kbd> + <Kbd size="xs">Enter</Kbd>
+                  </>
+                )}
+              </Text>
+            </Stack>
+          </Card>
+          {can('transactions:fulfill') && <PendingPanel onOpen={setOpened} />}
+        </div>
       </Grid.Col>
+      <TransactionDrawer id={opened?.id ?? null} initial={opened ?? undefined} onClose={() => setOpened(null)} />
     </Grid>
   );
 }

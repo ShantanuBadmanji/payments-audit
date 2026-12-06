@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,9 @@ const (
 	// JavaScript's safe-integer range (2^53).
 	MaxLineQuantity = 10_000
 	MaxTotal        = 1_000_000_000_000_000
+	// UndoWindow is how long someone may revert their own fulfillment step
+	// without the transactions:edit permission (a mis-tap at the counter).
+	UndoWindow = 2 * time.Minute
 )
 
 var errTxnNotFound = apperr.NotFound("transaction not found")
@@ -92,11 +96,35 @@ type DeprecateInput struct {
 
 func (in *DeprecateInput) Normalize() { in.Reason = strings.TrimSpace(in.Reason) }
 
+// LineStatusInput sets one line's fulfillment status.
+type LineStatusInput struct {
+	LineID string `json:"lineId" validate:"required,objectid"`
+	Status string `json:"status" validate:"required,oneof=PENDING FULFILLED FAILED"`
+	// From, when set, is the status the client last showed. If the line has
+	// moved on since, the request is refused with 409, so a stale screen
+	// can't silently overwrite someone else's update.
+	From string `json:"from" validate:"omitempty,oneof=PENDING FULFILLED FAILED"`
+}
+
+type FulfillmentInput struct {
+	Lines []LineStatusInput `json:"lines" validate:"required,min=1,max=100,dive"`
+}
+
+func (in *FulfillmentInput) Normalize() {
+	for i := range in.Lines {
+		l := &in.Lines[i]
+		l.LineID = strings.ToLower(strings.TrimSpace(l.LineID))
+		l.Status = strings.ToUpper(strings.TrimSpace(l.Status))
+		l.From = strings.ToUpper(strings.TrimSpace(l.From))
+	}
+}
+
 type TransactionQuery struct {
 	Start, End string // YYYY-MM-DD in the org's timezone, both inclusive
 	Status     string
 	CustomerID string
 	Deprecated string
+	Order      string // "newest" (default) or "oldest"
 	After      string
 	Limit      int
 }
@@ -111,8 +139,9 @@ func (s *TransactionService) Get(ctx context.Context, orgID, id models.ID) (*mod
 	return t, err
 }
 
-// List returns transactions newest first. Dates are calendar days in the
-// org's timezone.
+// List returns transactions newest first, or oldest first with
+// Order "oldest" (the pending queue). Dates are calendar days in the org's
+// timezone.
 func (s *TransactionService) List(ctx context.Context, orgID models.ID, q TransactionQuery) (*Page[models.Transaction], error) {
 	fields := map[string]string{}
 	sq := store.TxnQuery{Limit: clampLimit(q.Limit, defaultTxnPage, maxTxnPage)}
@@ -128,6 +157,13 @@ func (s *TransactionService) List(ctx context.Context, orgID models.ID, q Transa
 		sq.Deprecated = q.Deprecated
 	default:
 		fields["deprecated"] = "must be one of: exclude, include, only"
+	}
+	switch q.Order {
+	case "", "newest":
+	case "oldest":
+		sq.OldestFirst = true
+	default:
+		fields["order"] = "must be one of: newest, oldest"
 	}
 	if q.CustomerID != "" {
 		id, err := bson.ObjectIDFromHex(q.CustomerID)
@@ -483,6 +519,142 @@ func (s *TransactionService) Deprecate(ctx context.Context, p *authz.Principal, 
 		return nil, err
 	}
 	return out, nil
+}
+
+// SetFulfillment changes the fulfillment status of some lines.
+//
+// Moving a line out of PENDING is a routine step: per the spec it is
+// recorded only in the line's updatedAt/updatedBy, not in the audit log.
+// Changing a line that is already FULFILLED or FAILED is a correction. It
+// needs transactions:edit, except that anyone may change their own step
+// within UndoWindow. Corrections are audited, except an undo back to
+// PENDING within the window, which just takes back a routine step. (An undo
+// of an audited correction moves away from PENDING, so it is audited too.)
+//
+// The request is all or nothing: if any line can't change, none does.
+func (s *TransactionService) SetFulfillment(ctx context.Context, p *authz.Principal, id models.ID, in FulfillmentInput) (*models.Transaction, error) {
+	var out *models.Transaction
+	// No client version is needed: each line's change is absolute (and
+	// guarded by From), so a concurrent write to the same transaction is
+	// simply retried against the fresh copy.
+	for attempt := 1; ; attempt++ {
+		err := s.db.WithTxn(ctx, func(ctx context.Context) error {
+			cur, err := s.st.Transactions.ByID(ctx, p.OrgID, id)
+			if errors.Is(err, store.ErrNotFound) {
+				return errTxnNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if cur.Deprecated {
+				return apperr.Conflict("deprecated transactions can't be changed")
+			}
+			now := s.now().UTC()
+			next, corrections, err := applyFulfillment(cur, in.Lines, p, now)
+			if err != nil {
+				return err
+			}
+			if next == nil { // every line already had the requested status
+				out = cur
+				return nil
+			}
+			if err := s.st.Transactions.Replace(ctx, p.OrgID, next, cur.Version); err != nil {
+				return err
+			}
+			if len(corrections) > 0 {
+				summary := "fulfillment corrected: " + strings.Join(corrections, "; ")
+				if err := s.st.Audit.Insert(ctx, s.auditEntry(p, models.AuditUpdate, models.EntityTransaction, id, summary, cur, next, now)); err != nil {
+					return err
+				}
+			}
+			out = next
+			return nil
+		})
+		switch {
+		case err == nil:
+			return out, nil
+		case errors.Is(err, store.ErrVersionConflict) && attempt < 3:
+			continue
+		case errors.Is(err, store.ErrVersionConflict):
+			return nil, apperr.Conflict("this transaction is being changed by someone else; try again")
+		default:
+			return nil, err
+		}
+	}
+}
+
+// applyFulfillment returns the transaction with the requested statuses, or
+// nil if nothing changes, plus audit descriptions of the corrections.
+func applyFulfillment(cur *models.Transaction, edits []LineStatusInput, p *authz.Principal, now time.Time) (*models.Transaction, []string, error) {
+	pos := make(map[models.ID]int, len(cur.LineItems))
+	for i, l := range cur.LineItems {
+		pos[l.LineID] = i
+	}
+	next := *cur
+	next.LineItems = slices.Clone(cur.LineItems)
+	seen := map[models.ID]bool{}
+	invalid, stale, denied := map[string]string{}, map[string]string{}, map[string]string{}
+	var corrections []string
+	changed := false
+
+	for i, e := range edits {
+		key := fmt.Sprintf("lines[%d]", i)
+		lid, _ := bson.ObjectIDFromHex(e.LineID) // validated
+		j, ok := pos[lid]
+		switch {
+		case !ok:
+			invalid[key+".lineId"] = "is not a line of this transaction"
+			continue
+		case seen[lid]:
+			invalid[key+".lineId"] = "appears more than once"
+			continue
+		}
+		seen[lid] = true
+		l := &next.LineItems[j]
+		if e.From != "" && e.From != l.FulfillmentStatus {
+			stale[key+".from"] = fmt.Sprintf("%s is now %s (by %s)", l.Name, l.FulfillmentStatus, l.UpdatedByName)
+			continue
+		}
+		if e.Status == l.FulfillmentStatus {
+			continue
+		}
+		if l.FulfillmentStatus != models.LinePending {
+			ownRecent := isOwnRecentStep(p, l, now)
+			if !ownRecent && !p.Can(authz.TransactionsEdit) {
+				denied[key+".status"] = fmt.Sprintf("%s is already %s; ask a manager to correct it", l.Name, l.FulfillmentStatus)
+				continue
+			}
+			if !ownRecent || e.Status != models.LinePending {
+				corrections = append(corrections, fmt.Sprintf("%s %s → %s", l.Name, l.FulfillmentStatus, e.Status))
+			}
+		}
+		l.FulfillmentStatus = e.Status
+		l.UpdatedAt, l.UpdatedBy, l.UpdatedByName = now, p.UserID, p.Name
+		changed = true
+	}
+
+	switch {
+	case len(invalid) > 0:
+		return nil, nil, apperr.Invalid(invalid)
+	case len(stale) > 0:
+		e := apperr.Conflict("some items were updated by someone else; check them and try again")
+		e.Fields = stale
+		return nil, nil, e
+	case len(denied) > 0:
+		e := apperr.Forbidden(fmt.Sprintf("only your own changes can be undone, within %d minutes", int(UndoWindow.Minutes())))
+		e.Fields = denied
+		return nil, nil, e
+	case !changed:
+		return nil, nil, nil
+	}
+	next.Version++
+	next.UpdatedAt, next.UpdatedBy, next.UpdatedByName = now, p.UserID, p.Name
+	return &next, corrections, nil
+}
+
+// isOwnRecentStep reports whether p set l's current status within UndoWindow.
+func isOwnRecentStep(p *authz.Principal, l *models.LineItem, now time.Time) bool {
+	return l.UpdatedBy == p.UserID && now.Sub(l.UpdatedAt) <= UndoWindow
 }
 
 // ---- helpers ----

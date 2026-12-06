@@ -54,8 +54,20 @@ func olderThan(field string, c *TimeCursor) bson.E {
 	}}
 }
 
+// newerThan is the filter for rows strictly after c in (field asc, _id asc) order.
+func newerThan(field string, c *TimeCursor) bson.E {
+	return bson.E{Key: "$or", Value: bson.A{
+		bson.D{{Key: field, Value: bson.D{{Key: "$gt", Value: c.At}}}},
+		bson.D{{Key: field, Value: c.At}, {Key: "_id", Value: bson.D{{Key: "$gt", Value: c.ID}}}},
+	}}
+}
+
 func newestFirst(field string, limit int) *options.FindOptionsBuilder {
 	return options.Find().SetSort(bson.D{{Key: field, Value: -1}, {Key: "_id", Value: -1}}).SetLimit(int64(limit))
+}
+
+func oldestFirst(field string, limit int) *options.FindOptionsBuilder {
+	return options.Find().SetSort(bson.D{{Key: field, Value: 1}, {Key: "_id", Value: 1}}).SetLimit(int64(limit))
 }
 
 // ---- Transactions ----
@@ -70,12 +82,13 @@ const (
 )
 
 type TxnQuery struct {
-	From, To   time.Time // createdAt in [From, To); zero means unbounded
-	Status     string    // only transactions with a line in this status
-	CustomerID models.ID // zero means any customer
-	Deprecated string    // DeprecatedExclude (default), DeprecatedInclude or DeprecatedOnly
-	After      *TimeCursor
-	Limit      int
+	From, To    time.Time // createdAt in [From, To); zero means unbounded
+	Status      string    // only transactions with a line in this status
+	CustomerID  models.ID // zero means any customer
+	Deprecated  string    // DeprecatedExclude (default), DeprecatedInclude or DeprecatedOnly
+	OldestFirst bool      // default is newest first; After follows the chosen order
+	After       *TimeCursor
+	Limit       int
 }
 
 func (s *TransactionStore) Insert(ctx context.Context, t *models.Transaction) error {
@@ -112,7 +125,7 @@ func (s *TransactionStore) Replace(ctx context.Context, orgID models.ID, t *mode
 	return nil
 }
 
-// List returns transactions newest first.
+// List returns transactions newest first, or oldest first with q.OldestFirst.
 func (s *TransactionStore) List(ctx context.Context, orgID models.ID, q TxnQuery) ([]models.Transaction, error) {
 	if err := requireOrg("transactions.List", orgID); err != nil {
 		return nil, err
@@ -140,6 +153,12 @@ func (s *TransactionStore) List(ctx context.Context, orgID models.ID, q TxnQuery
 	}
 	if !q.CustomerID.IsZero() {
 		f = append(f, bson.E{Key: "customer._id", Value: q.CustomerID})
+	}
+	if q.OldestFirst {
+		if q.After != nil {
+			f = append(f, newerThan("createdAt", q.After))
+		}
+		return findAll[models.Transaction](ctx, s.c, f, oldestFirst("createdAt", q.Limit))
 	}
 	if q.After != nil {
 		f = append(f, olderThan("createdAt", q.After))

@@ -158,4 +158,123 @@ describe('TransactionsPage', () => {
     expect(within(drawer).queryByText('History')).not.toBeInTheDocument();
     expect(callsTo(fetchMock, 'GET', '/audit')).toHaveLength(0);
   });
+
+  describe('fulfillment', () => {
+    const fulfiller = makeProfile({ permissions: ['transactions:read', 'transactions:fulfill'] });
+    const editor = makeProfile({ permissions: ['transactions:read', 'transactions:fulfill', 'transactions:edit'] });
+    const serve = (t: typeof txn) => ({
+      'GET /transactions': () => ({ status: 200, body: page([t]) }),
+      'GET /transactions/t1': () => ({ status: 200, body: t }),
+    });
+
+    it('marks a pending line fulfilled from the drawer', async () => {
+      let current = txn;
+      const fetchMock = mockTxns({
+        'GET /transactions/t1': () => ({ status: 200, body: current }),
+        'PATCH /transactions/t1/fulfillment': () => {
+          current = {
+            ...txn,
+            version: 2,
+            lineItems: [{ ...txn.lineItems[0], fulfillmentStatus: 'FULFILLED' }, txn.lineItems[1]],
+          };
+          return { status: 200, body: current };
+        },
+      });
+      renderApp(<TransactionsPage />, { profile: fulfiller });
+      const drawer = await openDrawer();
+      // Only one line is pending, so there is no "Mark all fulfilled".
+      expect(within(drawer).queryByRole('button', { name: 'Mark all fulfilled' })).not.toBeInTheDocument();
+
+      await userEvent.click(within(drawer).getByRole('button', { name: 'Mark Espresso fulfilled' }));
+      await waitFor(() =>
+        expect(within(drawer).queryByRole('button', { name: 'Mark Espresso fulfilled' })).not.toBeInTheDocument(),
+      );
+      expect(callsTo(fetchMock, 'PATCH', '/transactions/t1/fulfillment')[0].body).toEqual({
+        lines: [{ lineId: 'l1', status: 'FULFILLED', from: 'PENDING' }],
+      });
+    });
+
+    it('marks every pending line at once', async () => {
+      const both = makeTransaction({
+        lineItems: [makeLine({ lineId: 'l1', name: 'Espresso' }), makeLine({ lineId: 'l2', name: 'Croissant' })],
+      });
+      const fetchMock = mockTxns({
+        ...serve(both),
+        'PATCH /transactions/t1/fulfillment': () => ({ status: 200, body: both }),
+      });
+      renderApp(<TransactionsPage />, { profile: fulfiller });
+      const drawer = await openDrawer();
+      await userEvent.click(within(drawer).getByRole('button', { name: 'Mark all fulfilled' }));
+      await waitFor(() => expect(callsTo(fetchMock, 'PATCH', '/transactions/t1/fulfillment')).toHaveLength(1));
+      expect(callsTo(fetchMock, 'PATCH', '/transactions/t1/fulfillment')[0].body).toEqual({
+        lines: [
+          { lineId: 'l1', status: 'FULFILLED', from: 'PENDING' },
+          { lineId: 'l2', status: 'FULFILLED', from: 'PENDING' },
+        ],
+      });
+    });
+
+    const settled = () => {
+      const justNow = new Date(Date.now() - 30_000).toISOString();
+      return makeTransaction({
+        lineItems: [
+          makeLine({ lineId: 'l1', name: 'Espresso', fulfillmentStatus: 'FULFILLED', updatedAt: justNow }),
+          makeLine({ lineId: 'l2', name: 'Croissant', fulfillmentStatus: 'FAILED', updatedAt: '2026-03-08T04:30:00Z' }),
+          makeLine({
+            lineId: 'l3',
+            name: 'Muffin',
+            fulfillmentStatus: 'FULFILLED',
+            updatedAt: justNow,
+            updatedBy: 'u9',
+            updatedByName: 'Otto Other',
+          }),
+        ],
+      });
+    };
+
+    it('lets staff change only their own step, and only within the undo window', async () => {
+      const t = settled();
+      const fetchMock = mockTxns({
+        ...serve(t),
+        'PATCH /transactions/t1/fulfillment': () => ({ status: 200, body: t }),
+      });
+      renderApp(<TransactionsPage />, { profile: fulfiller });
+      const drawer = await openDrawer();
+      expect(within(drawer).getByText(/^Otto Other, /)).toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: 'Change status of Croissant' })).not.toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: 'Change status of Muffin' })).not.toBeInTheDocument();
+
+      await userEvent.click(within(drawer).getByRole('button', { name: 'Change status of Espresso' }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Back to pending' }));
+      await waitFor(() => expect(callsTo(fetchMock, 'PATCH', '/transactions/t1/fulfillment')).toHaveLength(1));
+      expect(callsTo(fetchMock, 'PATCH', '/transactions/t1/fulfillment')[0].body).toEqual({
+        lines: [{ lineId: 'l1', status: 'PENDING', from: 'FULFILLED' }],
+      });
+    });
+
+    it('lets editors correct any line', async () => {
+      mockTxns(serve(settled()));
+      renderApp(<TransactionsPage />, { profile: editor });
+      const drawer = await openDrawer();
+      for (const name of ['Espresso', 'Croissant', 'Muffin']) {
+        expect(within(drawer).getByRole('button', { name: `Change status of ${name}` })).toBeInTheDocument();
+      }
+    });
+
+    it('offers no fulfillment actions on deprecated transactions or without permission', async () => {
+      mockTxns(serve({ ...txn, deprecated: true, deprecatedReason: 'duplicate' }));
+      const { unmount } = renderApp(<TransactionsPage />, { profile: editor });
+      await userEvent.click(await screen.findByRole('switch', { name: 'Show deprecated' }));
+      let drawer = await openDrawer();
+      expect(within(drawer).getByText('duplicate')).toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: 'Mark Espresso fulfilled' })).not.toBeInTheDocument();
+      unmount();
+
+      mockTxns();
+      renderApp(<TransactionsPage />, { profile: cashier });
+      drawer = await openDrawer();
+      expect(within(drawer).getByText('Espresso')).toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: 'Mark Espresso fulfilled' })).not.toBeInTheDocument();
+    });
+  });
 });

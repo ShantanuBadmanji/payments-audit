@@ -102,10 +102,11 @@ func New(d Deps) http.Handler {
 					r.With(authz.Require(authz.TransactionsCreate)).Post("/", d.Transactions.Create)
 					r.With(txRead).Get("/{id}", d.Transactions.Get)
 					r.With(authz.Require(authz.TransactionsEdit)).Patch("/{id}", d.Transactions.Update)
+					r.With(authz.Require(authz.TransactionsFulfill)).Patch("/{id}/fulfillment", d.Transactions.SetFulfillment)
 					r.With(authz.Require(authz.TransactionsDeprecate)).Post("/{id}/deprecate", d.Transactions.Deprecate)
 				})
 				r.With(authz.Require(authz.AuditRead)).Get("/audit", d.Audit.List)
-				// Phase 4+: fulfillment, reports, ...
+				// Phase 5+: reports, dashboard, ...
 			})
 
 			// Platform routes (super admins only).

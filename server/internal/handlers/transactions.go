@@ -23,7 +23,7 @@ func (h *Transactions) List(w http.ResponseWriter, r *http.Request) {
 	page, err := h.Svc.List(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.TransactionQuery{
 		Start: q.Get("start"), End: q.Get("end"), Status: q.Get("status"),
 		CustomerID: q.Get("customerId"), Deprecated: q.Get("deprecated"),
-		After: q.Get("after"), Limit: limit,
+		Order: q.Get("order"), After: q.Get("after"), Limit: limit,
 	})
 	if err != nil {
 		httpx.Error(w, r, err)
@@ -72,6 +72,25 @@ func (h *Transactions) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := h.Svc.Update(r.Context(), authz.MustFromContext(r.Context()), id, in)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, t)
+}
+
+func (h *Transactions) SetFulfillment(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, errNoTxn)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	var in services.FulfillmentInput
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	t, err := h.Svc.SetFulfillment(r.Context(), authz.MustFromContext(r.Context()), id, in)
 	if err != nil {
 		httpx.Error(w, r, err)
 		return

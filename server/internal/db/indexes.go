@@ -60,7 +60,8 @@ func indexSpecs() map[string][]mongo.IndexModel {
 		CollTransactions: {
 			idx("org_deprecated_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "deprecated", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
 			idx("org_customer_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "customer._id", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
-			idx("org_line_status_created", bson.D{{Key: "orgId", Value: 1}, {Key: "lineItems.fulfillmentStatus", Value: 1}, {Key: "createdAt", Value: -1}}),
+			// Also walked in reverse for the oldest-first pending queue.
+			idx("org_line_status_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "lineItems.fulfillmentStatus", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
 		},
 		CollAuditLogs: {
 			idx("org_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
@@ -72,7 +73,7 @@ func indexSpecs() map[string][]mongo.IndexModel {
 // obsoleteIndexes were created by earlier versions and are superseded by
 // indexSpecs; EnsureIndexes drops them if present.
 var obsoleteIndexes = map[string][]string{
-	CollTransactions: {"org_deprecated_created", "org_customer_created", "org_line_status"},
+	CollTransactions: {"org_deprecated_created", "org_customer_created", "org_line_status", "org_line_status_created"},
 	CollAuditLogs:    {"org_at", "org_entity"},
 }
 

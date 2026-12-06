@@ -30,19 +30,15 @@ func num(m map[string]any, key string) int64 {
 	return int64(f)
 }
 
-// setLineStatus fulfills or fails a line directly in the database (the
-// fulfillment endpoint arrives in phase 4) and bumps the version as any
-// write does.
-func (e testEnv) setLineStatus(txnHex, lineHex, status string) {
+// backdateLine moves a line's updatedAt into the past, e.g. beyond the
+// undo window.
+func (e testEnv) backdateLine(txnHex, lineHex string, by time.Duration) {
 	e.c.t.Helper()
 	txnID, _ := bson.ObjectIDFromHex(txnHex)
 	lineID, _ := bson.ObjectIDFromHex(lineHex)
 	_, err := e.d.Coll(db.CollTransactions).UpdateOne(context.Background(),
 		bson.D{{Key: "_id", Value: txnID}, {Key: "lineItems.lineId", Value: lineID}},
-		bson.D{
-			{Key: "$set", Value: bson.D{{Key: "lineItems.$.fulfillmentStatus", Value: status}}},
-			{Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}},
-		})
+		bson.D{{Key: "$set", Value: bson.D{{Key: "lineItems.$.updatedAt", Value: time.Now().Add(-by)}}}})
 	if err != nil {
 		e.c.t.Fatal(err)
 	}
@@ -112,7 +108,8 @@ func TestTransactionsIntegration(t *testing.T) {
 	}
 
 	// Fulfilled lines are locked.
-	e.setLineStatus(txn, espLine, models.LineFulfilled) // version 3
+	e.expect(200, "PATCH", "/api/v1/transactions/"+txn+"/fulfillment",
+		fmt.Sprintf(`{"lines":[{"lineId":%q,"status":"FULFILLED"}]}`, espLine), owner) // version 3
 	if r := patch(409, fmt.Sprintf(`{"version":3,"lines":[{"lineId":%q,"quantity":5},{"lineId":%q,"quantity":1}]}`, espLine, newLine)); str(r.body, "fields", "lines[0].quantity") == "" {
 		t.Fatalf("changing a fulfilled line: %v", r.body)
 	}

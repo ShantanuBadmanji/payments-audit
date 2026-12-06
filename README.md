@@ -80,13 +80,29 @@ cookies. Logout and disabling a user take effect immediately.
 | GET / PATCH | `/api/v1/items/{id}` | `items:read` / `items:write` |
 | DELETE | `/api/v1/items/{id}` | `items:delete`. Hard delete; transactions keep their own snapshot |
 
-| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&after=&limit=` | `transactions:read`. Newest first. `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
+| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&order=&after=&limit=` | `transactions:read`. Newest first, or oldest first with `order=oldest` (the counter's pending queue). `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
 | POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}]}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency |
 | GET | `/api/v1/transactions/{id}` | `transactions:read` |
 | PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). Only PENDING lines can change or be removed; a stale `version` gets 409 with `details.currentVersion` |
+| PATCH | `/api/v1/transactions/{id}/fulfillment` | `transactions:fulfill`. `{lines: [{lineId, status, from?}]}` with `PENDING`/`FULFILLED`/`FAILED`; all or nothing. `from` is the status the client showed: if the line has changed since, 409 names who changed it. See the rules below |
 | POST | `/api/v1/transactions/{id}/deprecate` | `transactions:deprecate`. `{reason}`. Logical delete: hidden from lists and reports, never removed |
 | GET | `/api/v1/audit?entity=&entityId=&after=&limit=` | `audit:read`. Newest first, with a readable `summary` per change |
 
 Every create, update, deprecate and delete writes an `audit_logs` entry (with
 before/after documents and the actor's name) in the same database transaction
 as the change. Another org's ids behave exactly like missing ones (404).
+
+Fulfillment rules:
+
+- Moving a line out of PENDING is a routine step. As the spec asks, it is
+  recorded only in the line's `updatedAt`/`updatedBy`, not in the audit log.
+- Changing a line that is already FULFILLED or FAILED is a correction. It needs
+  `transactions:edit`, except that anyone may change their own step within
+  2 minutes (a mis-tap at the counter).
+- Corrections are audited ("fulfillment corrected: Espresso FULFILLED → FAILED"),
+  except an own undo back to PENDING within those 2 minutes.
+- Deprecated transactions can't be changed (409).
+
+The Counter shows a pending queue that refreshes every 15 s (polling, not change
+streams). It has one-tap fulfilled/failed buttons with Undo; the transaction
+drawer offers the same actions plus corrections.
