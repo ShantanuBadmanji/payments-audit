@@ -88,3 +88,23 @@ func Require(perms ...Permission) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// RequireAny admits principals holding at least one of the listed
+// permissions (e.g. role names are needed both to assign roles and to
+// manage them).
+func RequireAny(perms ...Permission) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := FromContext(r.Context())
+			if p == nil {
+				httpx.Error(w, r, errUnauthenticated)
+				return
+			}
+			if len(p.Perms.Missing(perms)) == len(perms) {
+				httpx.Error(w, r, apperr.Forbidden("missing permission: "+string(perms[0])))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

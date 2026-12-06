@@ -79,6 +79,10 @@ func newIntegrationEnv(t *testing.T) testEnv {
 		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
 		Reports:      &handlers.Reports{Svc: services.NewReportService(st)},
 		Dashboard:    &handlers.Dashboard{Svc: services.NewReportService(st)},
+		Users:        &handlers.Users{Svc: services.NewUserService(d, st, res)},
+		Roles:        &handlers.Roles{Svc: services.NewRoleService(d, st, res)},
+		Org:          &handlers.Org{Svc: services.NewOrgService(d, st, res)},
+		Platform:     &handlers.Platform{Svc: services.NewPlatformService(d, st, res)},
 	})
 	return testEnv{c: apiClient{t: t, h: h}, st: st, d: d}
 }

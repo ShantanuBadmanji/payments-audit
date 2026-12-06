@@ -187,6 +187,9 @@ func (s *TransactionStore) Count(ctx context.Context, orgID models.ID, q TxnQuer
 type AuditQuery struct {
 	Entity   string    // empty means any
 	EntityID models.ID // zero means any
+	ActorID  models.ID // zero means anyone
+	Action   string    // empty means any
+	From, To time.Time // at in [From, To); zero means unbounded
 	After    *TimeCursor
 	Limit    int
 }
@@ -202,6 +205,22 @@ func (s *AuditStore) List(ctx context.Context, orgID models.ID, q AuditQuery) ([
 	}
 	if !q.EntityID.IsZero() {
 		f = append(f, bson.E{Key: "entityId", Value: q.EntityID})
+	}
+	if !q.ActorID.IsZero() {
+		f = append(f, bson.E{Key: "actorId", Value: q.ActorID})
+	}
+	if q.Action != "" {
+		f = append(f, bson.E{Key: "action", Value: q.Action})
+	}
+	if !q.From.IsZero() || !q.To.IsZero() {
+		r := bson.D{}
+		if !q.From.IsZero() {
+			r = append(r, bson.E{Key: "$gte", Value: q.From})
+		}
+		if !q.To.IsZero() {
+			r = append(r, bson.E{Key: "$lt", Value: q.To})
+		}
+		f = append(f, bson.E{Key: "at", Value: r})
 	}
 	if q.After != nil {
 		f = append(f, olderThan("at", q.After))

@@ -6,12 +6,11 @@ import { useAuth } from '../auth/useAuth';
 import { HomePage } from '../pages/HomePage';
 import { LoginPage } from '../pages/LoginPage';
 import { SignupPage } from '../pages/SignupPage';
-import { ComingSoonPage, ForbiddenPage, NotFoundPage } from '../pages/StatusPages';
+import { ForbiddenPage, NotFoundPage } from '../pages/StatusPages';
 import { AppLayout } from './AppLayout';
 import { NAV_ITEMS, type NavItem } from './nav';
 
-// Built sections, loaded on first visit. Nav items without an entry show a
-// "coming in phase N" notice.
+// Every section, loaded on first visit.
 const PAGES: Record<string, LazyExoticComponent<ComponentType>> = {
   '/counter': lazy(() => import('../pages/counter/CounterPage')),
   '/transactions': lazy(() => import('../pages/transactions/TransactionsPage')),
@@ -19,6 +18,11 @@ const PAGES: Record<string, LazyExoticComponent<ComponentType>> = {
   '/items': lazy(() => import('../pages/items/ItemsPage')),
   '/dashboard': lazy(() => import('../pages/dashboard/DashboardPage')),
   '/reports': lazy(() => import('../pages/reports/ReportsPage')),
+  '/activity': lazy(() => import('../pages/activity/ActivityPage')),
+  '/users': lazy(() => import('../pages/users/UsersPage')),
+  '/roles': lazy(() => import('../pages/roles/RolesPage')),
+  '/settings': lazy(() => import('../pages/settings/SettingsPage')),
+  '/platform': lazy(() => import('../pages/platform/PlatformPage')),
 };
 
 function SectionRoute({ item }: { item: NavItem }) {
@@ -28,19 +32,15 @@ function SectionRoute({ item }: { item: NavItem }) {
   const Page = PAGES[item.path];
   return (
     <RequirePermission perm={item.perm}>
-      {Page ? (
-        <Suspense
-          fallback={
-            <Center py="xl">
-              <Loader aria-label="Loading page" />
-            </Center>
-          }
-        >
-          <Page />
-        </Suspense>
-      ) : (
-        <ComingSoonPage item={item} />
-      )}
+      <Suspense
+        fallback={
+          <Center py="xl">
+            <Loader aria-label="Loading page" />
+          </Center>
+        }
+      >
+        <Page />
+      </Suspense>
     </RequirePermission>
   );
 }

@@ -142,7 +142,8 @@ func (h *Audit) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := h.Svc.List(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.AuditQuery{
-		Entity: q.Get("entity"), EntityID: q.Get("entityId"), After: q.Get("after"), Limit: limit,
+		Entity: q.Get("entity"), EntityID: q.Get("entityId"), ActorID: q.Get("actorId"), Action: q.Get("action"),
+		Start: q.Get("start"), End: q.Get("end"), After: q.Get("after"), Limit: limit,
 	})
 	if err != nil {
 		httpx.Error(w, r, err)

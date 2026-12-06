@@ -78,6 +78,10 @@ func run() error {
 		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
 		Reports:      &handlers.Reports{Svc: reports},
 		Dashboard:    &handlers.Dashboard{Svc: reports},
+		Users:        &handlers.Users{Svc: services.NewUserService(d, st, resolver)},
+		Roles:        &handlers.Roles{Svc: services.NewRoleService(d, st, resolver)},
+		Org:          &handlers.Org{Svc: services.NewOrgService(d, st, resolver)},
+		Platform:     &handlers.Platform{Svc: services.NewPlatformService(d, st, resolver)},
 	})
 
 	srv := &http.Server{

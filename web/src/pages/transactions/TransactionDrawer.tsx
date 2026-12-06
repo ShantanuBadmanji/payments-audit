@@ -31,12 +31,13 @@ import {
   type LineEdit,
   type TransactionEdit,
 } from '../../api/transactions';
-import type { CustomerRef, FulfillmentStatus, Transaction } from '../../api/types';
+import type { AuditAction, CustomerRef, FulfillmentStatus, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { CustomerSelect } from '../../components/CustomerSelect';
 import { canCorrectLine, CorrectionMenu, PendingLineActions, useFulfill, type Fulfill } from '../../components/Fulfillment';
 import { QuantitySelect } from '../../components/QuantitySelect';
 import { StatusBadge } from '../../components/StatusBadge';
+import { ACTION_LABELS } from '../../lib/audit';
 import { formatDateTime, formatWhen } from '../../lib/dates';
 import { formatMoney } from '../../lib/money';
 import { useNow } from '../../lib/useNow';
@@ -469,7 +470,8 @@ function DeprecateModal({ txn, onClose }: { txn: Transaction; onClose: () => voi
   );
 }
 
-const ACTION_LABELS: Record<string, string> = {
+// Wording for a transaction's own history.
+const TXN_ACTION_LABELS: Partial<Record<AuditAction, string>> = {
   create: 'Recorded',
   update: 'Edited',
   deprecate: 'Deprecated',
@@ -494,7 +496,7 @@ function History({ txnId, tz }: { txnId: string; tz: string }) {
       ) : (
         <Timeline bulletSize={12} lineWidth={2}>
           {entries.map((e) => (
-            <Timeline.Item key={e.id} title={`${ACTION_LABELS[e.action] ?? e.action} by ${e.actorName || 'unknown'}`}>
+            <Timeline.Item key={e.id} title={`${TXN_ACTION_LABELS[e.action] ?? ACTION_LABELS[e.action] ?? e.action} by ${e.actorName || 'unknown'}`}>
               <Text size="sm">{e.summary}</Text>
               <Text size="xs" c="dimmed">
                 {formatDateTime(e.at, tz)}

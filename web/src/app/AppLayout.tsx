@@ -1,8 +1,10 @@
 import { AppShell, Avatar, Badge, Burger, Group, Menu, NavLink, Text, UnstyledButton } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { IconChevronDown, IconHome, IconLogout } from '@tabler/icons-react';
+import { IconChevronDown, IconHome, IconKey, IconLogout } from '@tabler/icons-react';
+import { useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router';
 import { useAuth } from '../auth/useAuth';
+import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { visibleNav } from './nav';
 
 function initials(name: string) {
@@ -18,6 +20,7 @@ export function AppLayout() {
   const { profile, can, logout } = useAuth();
   const [opened, { toggle, close }] = useDisclosure();
   const location = useLocation();
+  const [changingPassword, setChangingPassword] = useState(false);
   if (!profile) return null;
 
   const items = visibleNav(can, profile.superAdmin);
@@ -72,6 +75,12 @@ export function AppLayout() {
                 )}
               </Menu.Label>
               <Menu.Divider />
+              {/* Platform admins change their password with pamsctl. */}
+              {!profile.superAdmin && (
+                <Menu.Item leftSection={<IconKey size={16} aria-hidden />} onClick={() => setChangingPassword(true)}>
+                  Change password
+                </Menu.Item>
+              )}
               {/* Clearing the session makes RequireAuth redirect to /login. */}
               <Menu.Item leftSection={<IconLogout size={16} aria-hidden />} onClick={() => void logout()}>
                 Sign out
@@ -106,6 +115,7 @@ export function AppLayout() {
       <AppShell.Main>
         <Outlet />
       </AppShell.Main>
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} />}
     </AppShell>
   );
 }

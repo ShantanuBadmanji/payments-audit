@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -25,6 +28,41 @@ func (s *OrgStore) Insert(ctx context.Context, o *models.Org) error {
 
 func (s *OrgStore) ByID(ctx context.Context, orgID models.ID) (*models.Org, error) {
 	return findOne[models.Org](ctx, s.c, bson.D{{Key: "_id", Value: orgID}})
+}
+
+func (s *OrgStore) Replace(ctx context.Context, o *models.Org) error {
+	res, err := s.c.ReplaceOne(ctx, bson.D{{Key: "_id", Value: o.ID}}, o)
+	if err != nil {
+		return mapErr(err)
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// OrgQuery filters the platform's organization list.
+type OrgQuery struct {
+	Search string // case-insensitive part of the name
+	Status string // empty means any
+	After  *TimeCursor
+	Limit  int
+}
+
+// List returns organizations newest first. It is for platform admins only:
+// the one deliberate listing across tenants.
+func (s *OrgStore) List(ctx context.Context, q OrgQuery) ([]models.Org, error) {
+	f := bson.D{}
+	if q.Search != "" {
+		f = append(f, bson.E{Key: "name", Value: bson.Regex{Pattern: regexp.QuoteMeta(q.Search), Options: "i"}})
+	}
+	if q.Status != "" {
+		f = append(f, bson.E{Key: "status", Value: q.Status})
+	}
+	if q.After != nil {
+		f = append(f, olderThan("createdAt", q.After))
+	}
+	return findAll[models.Org](ctx, s.c, f, newestFirst("createdAt", q.Limit))
 }
 
 // ---- Users ----
@@ -50,6 +88,100 @@ func (s *UserStore) ByID(ctx context.Context, orgID, id models.ID) (*models.User
 		return nil, fmt.Errorf("users.ByID: empty orgId")
 	}
 	return findOne[models.User](ctx, s.c, bson.D{{Key: "_id", Value: id}, {Key: "orgId", Value: orgID}})
+}
+
+// ByIDs loads users of the org; ids from other orgs are ignored.
+func (s *UserStore) ByIDs(ctx context.Context, orgID models.ID, ids []models.ID) ([]models.User, error) {
+	if err := requireOrg("users.ByIDs", orgID); err != nil {
+		return nil, err
+	}
+	return findAll[models.User](ctx, s.c, bson.D{{Key: "orgId", Value: orgID}, {Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}})
+}
+
+// MaxOrgUsers bounds the users list; staff lists are small.
+const MaxOrgUsers = 1000
+
+// List returns the org's users, sorted by name.
+func (s *UserStore) List(ctx context.Context, orgID models.ID) ([]models.User, error) {
+	if err := requireOrg("users.List", orgID); err != nil {
+		return nil, err
+	}
+	users, err := findAll[models.User](ctx, s.c, bson.D{{Key: "orgId", Value: orgID}},
+		options.Find().SetLimit(MaxOrgUsers).SetSort(bson.D{{Key: "displayName", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(users, func(a, b models.User) int {
+		return strings.Compare(strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName))
+	})
+	return users, nil
+}
+
+func (s *UserStore) Replace(ctx context.Context, orgID models.ID, u *models.User) error {
+	if err := requireOrg("users.Replace", orgID); err != nil {
+		return err
+	}
+	if u.OrgID != orgID {
+		return fmt.Errorf("users.Replace: user belongs to another org")
+	}
+	return replaceInOrg(ctx, s.c, orgID, u.ID, u)
+}
+
+// CountByRole returns how many of the org's users hold each role.
+func (s *UserStore) CountByRole(ctx context.Context, orgID models.ID) (map[models.ID]int, error) {
+	if err := requireOrg("users.CountByRole", orgID); err != nil {
+		return nil, err
+	}
+	cur, err := s.c.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "orgId", Value: orgID}}}},
+		{{Key: "$unwind", Value: "$roleIds"}},
+		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$roleIds"}, {Key: "n", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID models.ID `bson:"_id"`
+		N  int       `bson:"n"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	out := make(map[models.ID]int, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r.N
+	}
+	return out, nil
+}
+
+// CountByOrg returns how many users each of the given orgs has (platform
+// view; disabled users included).
+func (s *UserStore) CountByOrg(ctx context.Context, orgIDs []models.ID) (map[models.ID]int, error) {
+	cur, err := s.c.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "orgId", Value: bson.D{{Key: "$in", Value: orgIDs}}}}}},
+		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$orgId"}, {Key: "n", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID models.ID `bson:"_id"`
+		N  int       `bson:"n"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	out := make(map[models.ID]int, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r.N
+	}
+	return out, nil
+}
+
+// PlatformByIDs loads users of any org by id. It is for platform admins
+// only (e.g. to show each organization's owner).
+func (s *UserStore) PlatformByIDs(ctx context.Context, ids []models.ID) ([]models.User, error) {
+	return findAll[models.User](ctx, s.c, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}})
 }
 
 // SuperAdminByID loads a platform super admin (who has no org).
@@ -89,6 +221,68 @@ func (s *RoleStore) ByIDs(ctx context.Context, orgID models.ID, ids []models.ID)
 
 func (s *RoleStore) ByName(ctx context.Context, orgID models.ID, name string) (*models.Role, error) {
 	return findOne[models.Role](ctx, s.c, bson.D{{Key: "orgId", Value: orgID}, {Key: "name", Value: name}})
+}
+
+// ByNameFold finds a role by name ignoring case and accents, so "admin"
+// can't sit next to "Admin".
+func (s *RoleStore) ByNameFold(ctx context.Context, orgID models.ID, name string) (*models.Role, error) {
+	if err := requireOrg("roles.ByNameFold", orgID); err != nil {
+		return nil, err
+	}
+	var out models.Role
+	err := s.c.FindOne(ctx, bson.D{{Key: "orgId", Value: orgID}, {Key: "name", Value: name}},
+		options.FindOne().SetCollation(&options.Collation{Locale: "en", Strength: 1})).Decode(&out)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return &out, nil
+}
+
+func (s *RoleStore) ByID(ctx context.Context, orgID, id models.ID) (*models.Role, error) {
+	if err := requireOrg("roles.ByID", orgID); err != nil {
+		return nil, err
+	}
+	return findOne[models.Role](ctx, s.c, bson.D{{Key: "_id", Value: id}, {Key: "orgId", Value: orgID}})
+}
+
+// List returns every role of the org.
+func (s *RoleStore) List(ctx context.Context, orgID models.ID) ([]models.Role, error) {
+	if err := requireOrg("roles.List", orgID); err != nil {
+		return nil, err
+	}
+	return findAll[models.Role](ctx, s.c, bson.D{{Key: "orgId", Value: orgID}})
+}
+
+func (s *RoleStore) Insert(ctx context.Context, r *models.Role) error {
+	if err := requireOrg("roles.Insert", r.OrgID); err != nil {
+		return err
+	}
+	_, err := s.c.InsertOne(ctx, r)
+	return mapErr(err)
+}
+
+func (s *RoleStore) Replace(ctx context.Context, orgID models.ID, r *models.Role) error {
+	if err := requireOrg("roles.Replace", orgID); err != nil {
+		return err
+	}
+	if r.OrgID != orgID {
+		return fmt.Errorf("roles.Replace: role belongs to another org")
+	}
+	return replaceInOrg(ctx, s.c, orgID, r.ID, r)
+}
+
+func (s *RoleStore) Delete(ctx context.Context, orgID, id models.ID) error {
+	if err := requireOrg("roles.Delete", orgID); err != nil {
+		return err
+	}
+	res, err := s.c.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "orgId", Value: orgID}})
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ---- Sessions ----
@@ -136,10 +330,30 @@ func (s *SessionStore) Delete(ctx context.Context, id models.ID) error {
 	return err
 }
 
-// DeleteByUser revokes every session of a user (disable, password change).
+// DeleteByUser revokes every session of a user (disable, password reset).
 func (s *SessionStore) DeleteByUser(ctx context.Context, userID models.ID) error {
 	_, err := s.c.DeleteMany(ctx, bson.D{{Key: "userId", Value: userID}})
 	return err
+}
+
+// DeleteOthers revokes every session of a user except keep (the one that
+// just changed the password).
+func (s *SessionStore) DeleteOthers(ctx context.Context, userID, keep models.ID) ([]models.ID, error) {
+	f := bson.D{{Key: "userId", Value: userID}, {Key: "_id", Value: bson.D{{Key: "$ne", Value: keep}}}}
+	rows, err := findAll[struct {
+		ID models.ID `bson:"_id"`
+	}](ctx, s.c, f, options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.c.DeleteMany(ctx, f); err != nil {
+		return nil, err
+	}
+	ids := make([]models.ID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, nil
 }
 
 // ---- authz.Loader adapter ----

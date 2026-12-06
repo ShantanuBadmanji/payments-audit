@@ -131,17 +131,33 @@ const (
 
 	AuditDeprecate = "deprecate"
 
+	// Administration.
+	AuditDisable           = "disable"
+	AuditEnable            = "enable"
+	AuditPasswordReset     = "password-reset"
+	AuditPasswordChange    = "password-change"
+	AuditTransferOwnership = "transfer-ownership"
+	AuditSuspend           = "suspend"
+	AuditReactivate        = "reactivate"
+
 	EntityCustomer    = "customer"
 	EntityItem        = "item"
 	EntityTransaction = "transaction"
+	EntityUser        = "user"
+	EntityRole        = "role"
+	EntityOrg         = "org"
 )
+
+// AuditEntities lists every entity type the audit log records.
+var AuditEntities = []string{EntityCustomer, EntityItem, EntityTransaction, EntityUser, EntityRole, EntityOrg}
 
 // AuditLog is an append-only record of a change, written in the same
 // transaction as the change itself. Before/After hold full document
 // snapshots (Before is empty for creates, After for deletes).
 //
-// Before/After are not part of the JSON yet: they decode as generic BSON,
-// and the Activity Log page (phase 6) will add a typed diff view.
+// Before/After are not sent as they are: the audit service turns them into
+// a list of changed fields. Snapshots must never hold secrets (user
+// snapshots leave out the password hash).
 type AuditLog struct {
 	ID        ID        `bson:"_id" json:"id"`
 	OrgID     ID        `bson:"orgId" json:"orgId"`

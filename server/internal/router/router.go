@@ -35,6 +35,10 @@ type Deps struct {
 	Audit        *handlers.Audit
 	Reports      *handlers.Reports
 	Dashboard    *handlers.Dashboard
+	Users        *handlers.Users
+	Roles        *handlers.Roles
+	Org          *handlers.Org
+	Platform     *handlers.Platform
 }
 
 func New(d Deps) http.Handler {
@@ -82,6 +86,29 @@ func New(d Deps) http.Handler {
 			// Tenant routes (org users only; super admins are excluded).
 			r.Group(func(r chi.Router) {
 				r.Use(authz.RequireTenant)
+				// Password checks are rate limited against guessing.
+				passwordLimit := httprate.LimitByIP(10, time.Minute)
+				r.With(passwordLimit).Post("/me/password", d.Users.ChangeOwnPassword)
+				r.Route("/org", func(r chi.Router) {
+					r.With(authz.Require(authz.OrgRead)).Get("/", d.Org.Get)
+					r.With(authz.Require(authz.OrgUpdate)).Patch("/", d.Org.Update)
+					r.With(passwordLimit).Post("/transfer-ownership", d.Org.TransferOwnership)
+				})
+				usersManage := authz.Require(authz.UsersManage)
+				r.Route("/users", func(r chi.Router) {
+					r.With(authz.Require(authz.UsersRead)).Get("/", d.Users.List)
+					r.With(usersManage).Post("/", d.Users.Create)
+					r.With(usersManage).Patch("/{id}", d.Users.Update)
+					r.With(usersManage).Delete("/{id}", d.Users.Disable)
+					r.With(usersManage).Post("/{id}/password", d.Users.ResetPassword)
+				})
+				rolesManage := authz.Require(authz.RolesManage)
+				r.Route("/roles", func(r chi.Router) {
+					r.With(authz.RequireAny(authz.UsersRead, authz.RolesManage)).Get("/", d.Roles.List)
+					r.With(rolesManage).Post("/", d.Roles.Create)
+					r.With(rolesManage).Patch("/{id}", d.Roles.Update)
+					r.With(rolesManage).Delete("/{id}", d.Roles.Delete)
+				})
 				custRead, custCreate, custUpdate := authz.Require(authz.CustomersRead), authz.Require(authz.CustomersCreate), authz.Require(authz.CustomersUpdate)
 				r.Route("/customers", func(r chi.Router) {
 					r.With(custRead).Get("/", d.Customers.List)
@@ -124,7 +151,10 @@ func New(d Deps) http.Handler {
 			// Platform routes (super admins only).
 			r.Route("/platform", func(r chi.Router) {
 				r.Use(authz.RequireSuperAdmin)
-				// Phase 6: orgs list / suspend.
+				r.Get("/orgs", d.Platform.ListOrgs)
+				r.Patch("/orgs/{id}", d.Platform.SetStatus)
+				r.Get("/orgs/{id}/users", d.Platform.OrgUsers)
+				r.Post("/orgs/{id}/transfer-ownership", d.Platform.TransferOwnership)
 			})
 		})
 	})

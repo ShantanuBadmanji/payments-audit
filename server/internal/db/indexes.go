@@ -24,6 +24,7 @@ func indexSpecs() map[string][]mongo.IndexModel {
 	return map[string][]mongo.IndexModel{
 		CollOrgs: {
 			idx("status", bson.D{{Key: "status", Value: 1}}),
+			idx("created_id", bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
 		},
 		CollUsers: {
 			uniqueIdx("email_unique", bson.D{{Key: "email", Value: 1}}),
@@ -66,6 +67,9 @@ func indexSpecs() map[string][]mongo.IndexModel {
 		CollAuditLogs: {
 			idx("org_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
 			idx("org_entity_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "entity", Value: 1}, {Key: "entityId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
+			// Activity log filters: by entity type, or by who acted.
+			idx("org_type_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "entity", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
+			idx("org_actor_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "actorId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
 		},
 	}
 }

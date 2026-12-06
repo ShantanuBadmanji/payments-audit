@@ -144,13 +144,39 @@ export interface Transaction {
   updatedByName: string;
 }
 
+export type AuditAction =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'deprecate'
+  | 'disable'
+  | 'enable'
+  | 'password-reset'
+  | 'password-change'
+  | 'transfer-ownership'
+  | 'suspend'
+  | 'reactivate';
+
+export type AuditEntity = 'customer' | 'item' | 'transaction' | 'user' | 'role' | 'org';
+
+/**
+ * One changed field. Values are display-ready (ids as hex, times as ISO
+ * strings, embedded records by name); amounts are minor units.
+ */
+export interface FieldChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
 export interface AuditEntry {
   id: string;
   actorId: string;
   actorName: string;
-  action: 'create' | 'update' | 'delete' | 'deprecate';
-  entity: 'customer' | 'item' | 'transaction';
+  action: AuditAction;
+  entity: AuditEntity;
   entityId: string;
   summary: string;
   at: string;
+  changes: FieldChange[];
 }

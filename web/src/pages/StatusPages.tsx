@@ -1,8 +1,7 @@
 import { Button, Stack, Text, ThemeIcon, Title } from '@mantine/core';
-import { IconHammer, IconLock, IconMapOff } from '@tabler/icons-react';
+import { IconLock, IconMapOff } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import type { NavItem } from '../app/nav';
 
 function StatusPage({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -35,14 +34,6 @@ export function NotFoundPage() {
   return (
     <StatusPage icon={<IconMapOff size={28} />} title="Page not found">
       The page you're looking for doesn't exist.
-    </StatusPage>
-  );
-}
-
-export function ComingSoonPage({ item }: { item: NavItem }) {
-  return (
-    <StatusPage icon={<IconHammer size={28} />} title={item.label}>
-      This section is part of build phase {item.phase} and isn't available yet.
     </StatusPage>
   );
 }

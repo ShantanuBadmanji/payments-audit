@@ -45,9 +45,11 @@ describe('routing and access', () => {
     expect(await screen.findByText('No customers yet.')).toBeInTheDocument();
   });
 
-  it('shows a notice for sections that are not built yet', async () => {
+  it('opens the admin sections for permitted users', async () => {
+    mockFetch({ 'GET /audit': () => ({ status: 200, body: { items: [] } }) });
     renderApp(<App />, { route: '/activity', profile: makeProfile({ permissions: ['audit:read'] }) });
-    expect(await screen.findByText(/build phase 6/)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Activity log' })).toBeInTheDocument();
+    expect(await screen.findByText('No activity yet.')).toBeInTheDocument();
   });
 
   it('keeps super admins out of tenant pages', async () => {
@@ -88,6 +90,35 @@ describe('login', () => {
     await userEvent.type(screen.getByLabelText(/Password/), 'correct-password');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument());
+  });
+});
+
+describe('account menu', () => {
+  it('changes your own password', async () => {
+    const fetchMock = mockFetch({
+      'GET /customers': () => ({ status: 200, body: { items: [] } }),
+      'POST /me/password': () => ({ status: 204 }),
+    });
+    renderApp(<App />, { route: '/customers', profile: cashier });
+    await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Change password' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change password' });
+    await userEvent.type(within(dialog).getByLabelText(/^Current password/), 'oldpassword1');
+    await userEvent.type(within(dialog).getByLabelText(/^New password/), 'newpassword1');
+    await userEvent.type(within(dialog).getByLabelText(/^Repeat new password/), 'newpassword1');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Change password' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/me/password'));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ currentPassword: 'oldpassword1', newPassword: 'newpassword1' });
+    expect(await screen.findByText('Password changed')).toBeInTheDocument();
+  });
+
+  it('has no password change for platform admins', async () => {
+    mockFetch({ 'GET /platform/orgs': () => ({ status: 200, body: { items: [] } }) });
+    renderApp(<App />, { route: '/', profile: makeProfile({ org: null, superAdmin: true, permissions: [] }) });
+    await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
+    expect(await screen.findByRole('menuitem', { name: 'Sign out' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Change password' })).not.toBeInTheDocument();
   });
 });
 

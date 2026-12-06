@@ -62,7 +62,32 @@ app mirrors it in [web/src/api/types.ts](web/src/api/types.ts) and gates navigat
 Sessions: a 15-minute access JWT and a 30-day rotating refresh token, both in HttpOnly
 cookies. Logout and disabling a user take effect immediately.
 
-## API (so far)
+Administration rules (the server enforces them; the UI explains them):
+
+- **No escalation.** You can only put permissions you hold into a role, assign a
+  role whose permissions you hold, and change or delete roles whose permissions
+  you hold. You can't change, disable or reset the password of a user who can
+  do anything you can't.
+- **No lockouts.** Nobody changes their own roles or disables themselves. The
+  owner can't be disabled and their roles can't be changed; transfer ownership
+  first. Only the owner can change the owner's password, so an admin can't take
+  over the owner account.
+- **Users are disabled, never deleted** (`DELETE /users/{id}` disables), so
+  everything they recorded keeps its author. Disabling or resetting a password
+  signs the user out everywhere at once.
+- **System roles are fixed.** Custom roles can be created freely; a role can be
+  deleted only when nobody holds it. Role changes apply to its holders on their
+  next request.
+- **Ownership transfer** needs the owner's password and an active user; the
+  previous owner keeps the Admin role. A platform admin can also transfer
+  ownership, as recovery when an owner has lost access.
+- **Suspension** (platform admins) blocks every user of the org at once without
+  deleting anything; reactivation restores their sessions.
+- User, role, settings, ownership and platform actions are all in the activity
+  log. User entries never contain password hashes. Platform actions are logged
+  in the org's activity log as "Name (platform)".
+
+## API
 
 | Method | Path | Notes |
 |---|---|---|
@@ -89,7 +114,21 @@ cookies. Logout and disabling a user take effect immediately.
 | PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). Only PENDING lines can change or be removed; a stale `version` gets 409 with `details.currentVersion` |
 | PATCH | `/api/v1/transactions/{id}/fulfillment` | `transactions:fulfill`. `{lines: [{lineId, status, from?}]}` with `PENDING`/`FULFILLED`/`FAILED`; all or nothing. `from` is the status the client showed: if the line has changed since, 409 names who changed it. See the rules below |
 | POST | `/api/v1/transactions/{id}/deprecate` | `transactions:deprecate`. `{reason}`. Logical delete: hidden from lists and reports, never removed |
-| GET | `/api/v1/audit?entity=&entityId=&after=&limit=` | `audit:read`. Newest first, with a readable `summary` per change |
+| GET | `/api/v1/audit?entity=&entityId=&actorId=&action=&start=&end=&after=&limit=` | `audit:read`. Newest first. `entity` is `transaction`, `customer`, `item`, `user`, `role` or `org`; dates are org-timezone days. Each entry has a readable `summary` and `changes: [{field, before, after}]` (bookkeeping fields left out; embedded customers and line items shown by name) |
+| POST | `/api/v1/me/password` | Any org user. `{currentPassword, newPassword}`; signs out your other sessions. Rate limited |
+| GET / PATCH | `/api/v1/org` | `org:read` / `org:update`. `{name?, currency?, timezone?}`. Changing the currency converts nothing |
+| POST | `/api/v1/org/transfer-ownership` | Owner only. `{newOwnerId, password}`. Rate limited |
+| GET | `/api/v1/users` | `users:read`. Sorted by name, each with `isOwner` |
+| POST | `/api/v1/users` | `users:manage`. `{displayName, email, password, roleIds}`; emails are unique across the platform (409) |
+| PATCH | `/api/v1/users/{id}` | `users:manage`. `{displayName?, roleIds?, disabled?}`. See the rules above |
+| DELETE | `/api/v1/users/{id}` | `users:manage`. Disables the user |
+| POST | `/api/v1/users/{id}/password` | `users:manage`. `{password}`; signs the user out everywhere |
+| GET | `/api/v1/roles` | `users:read` or `roles:manage`. System roles first, each with `userCount` |
+| POST / PATCH / DELETE | `/api/v1/roles[/{id}]` | `roles:manage`. `{name, description, permissions}`; names are unique ignoring case |
+| GET | `/api/v1/platform/orgs?search=&status=&after=&limit=` | Platform admins. Newest first, with owner and user count |
+| PATCH | `/api/v1/platform/orgs/{id}` | Platform admins. `{status: "active" \| "suspended"}` |
+| GET | `/api/v1/platform/orgs/{id}/users` | Platform admins. To pick a new owner |
+| POST | `/api/v1/platform/orgs/{id}/transfer-ownership` | Platform admins. `{newOwnerId}`; recovery when the owner lost access |
 | GET | `/api/v1/reports/daily?date=&groupBy=&format=` | `reports:read`. One day (default today in the org's timezone). `groupBy=group` (default) or `tags`; `format=json` (default) or `xlsx` |
 | GET | `/api/v1/reports/range?startDate=&endDate=&groupBy=&format=` | `reports:read`. Same for a range of up to 366 days, both dates inclusive |
 | GET | `/api/v1/dashboard/summary?range=7d\|30d&groupBy=` | `dashboard:read`. Totals per currency for the last 7 or 30 days (including today), the period before for comparison, a breakdown by group or tag, and `pendingOrders` |
