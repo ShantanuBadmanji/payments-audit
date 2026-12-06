@@ -1,25 +1,59 @@
-import { Anchor, Badge, Button, Card, Center, Group, Loader, Paper, Stack, Text, Title } from '@mantine/core';
-import { IconChecks } from '@tabler/icons-react';
+import { Anchor, Badge, Button, Card, Center, Group, Loader, Paper, SegmentedControl, Stack, Text, Title } from '@mantine/core';
+import { useLocalStorage } from '@mantine/hooks';
+import { IconChecks, IconClockExclamation } from '@tabler/icons-react';
 import { useId } from 'react';
-import { usePendingQueue } from '../../api/transactions';
+import { usePendingQueue, useTransactionCount } from '../../api/transactions';
 import type { FulfillmentStatus, LineItem, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { PendingLineActions, useFulfill } from '../../components/Fulfillment';
 import { LoadError } from '../../components/LoadError';
-import { formatAge, formatDateTime } from '../../lib/dates';
+import { addDays, formatAge, formatDateTime, todayIn } from '../../lib/dates';
+import { formatCount } from '../../lib/money';
 import { useNow } from '../../lib/useNow';
 import classes from './CounterPage.module.css';
 
+export type PendingScope = 'today' | '7d' | 'all';
+
+const SCOPES: { value: PendingScope; label: string }[] = [
+  { value: 'today', label: 'Today' },
+  { value: '7d', label: '7 days' },
+  { value: 'all', label: 'All' },
+];
+
+const EMPTY: Record<PendingScope, string> = {
+  today: 'Nothing waiting from today.',
+  '7d': 'Nothing waiting from the last 7 days.',
+  all: 'Nothing waiting.',
+};
+
+/** The first day a scope shows, in the org's timezone; null for every day. */
+function scopeStart(scope: PendingScope, today: string): string | null {
+  if (scope === 'all') return null;
+  return scope === '7d' ? addDays(today, -6) : today;
+}
+
 /**
  * The counter's work queue: orders with items still to hand over, oldest
- * first, refreshed every few seconds.
+ * first, refreshed every few seconds. It shows today's orders unless the
+ * cashier picks a wider scope (remembered on this device); orders left from
+ * earlier days are counted so they can't be forgotten. Reports always cover
+ * every date.
  */
 export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
   const { profile } = useAuth();
   const tz = profile?.org?.timezone ?? 'UTC';
-  const queue = usePendingQueue();
-  const fulfill = useFulfill();
   const now = useNow();
+  const [stored, setScope] = useLocalStorage<string>({
+    key: 'pams.pendingScope',
+    defaultValue: 'today',
+    getInitialValueInEffect: false,
+  });
+  const scope: PendingScope = stored === '7d' || stored === 'all' ? stored : 'today';
+  const start = scopeStart(scope, todayIn(tz, new Date(now)));
+  const queue = usePendingQueue(start);
+  const older = useTransactionCount({ status: 'PENDING', end: start ? addDays(start, -1) : undefined }, start !== null);
+  const olderCount = start ? (older.data ?? 0) : 0;
+  const fulfill = useFulfill();
   const titleId = useId();
   const orders = queue.data?.items ?? [];
   const more = Boolean(queue.data?.nextCursor);
@@ -43,6 +77,15 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
           </Badge>
         )}
       </Group>
+      <SegmentedControl
+        size="xs"
+        fullWidth
+        mb="sm"
+        value={scope}
+        onChange={setScope}
+        data={SCOPES}
+        aria-label="Show pending orders from"
+      />
 
       {queue.isError && !queue.data ? (
         <LoadError what="pending orders" onRetry={() => void queue.refetch()} />
@@ -52,10 +95,15 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
         </Center>
       ) : orders.length === 0 ? (
         <Text c="dimmed" size="sm">
-          Nothing waiting. New sales show up here until every item is handed over.
+          {EMPTY[scope]} New sales show up here until every item is handed over.
         </Text>
       ) : (
-        <div className={classes.pendingList}>
+        // While another scope loads, the previous list stays, dimmed.
+        <div
+          className={classes.pendingList}
+          style={{ opacity: queue.isPlaceholderData ? 0.55 : 1, transition: 'opacity 120ms' }}
+          aria-busy={queue.isFetching}
+        >
           <Stack gap="sm">
             {orders.map((t) => {
               const pending = t.lineItems.filter((l) => l.fulfillmentStatus === 'PENDING');
@@ -120,6 +168,17 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
         <Text size="xs" c="dimmed" mt="xs">
           Showing the {orders.length} oldest. More appear as these are done.
         </Text>
+      )}
+      {olderCount > 0 && (
+        <Group gap={6} mt="xs" wrap="nowrap">
+          <IconClockExclamation size={16} aria-hidden style={{ flexShrink: 0, color: 'var(--color-text-muted)' }} />
+          <Text size="xs">
+            {formatCount(olderCount)} {olderCount === 1 ? 'order' : 'orders'} from earlier days still pending.{' '}
+            <Anchor component="button" type="button" size="xs" onClick={() => setScope('all')}>
+              Show all
+            </Anchor>
+          </Text>
+        </Group>
       )}
     </Card>
   );

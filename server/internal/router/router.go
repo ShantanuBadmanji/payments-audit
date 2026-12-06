@@ -33,6 +33,8 @@ type Deps struct {
 	Items        *handlers.Items
 	Transactions *handlers.Transactions
 	Audit        *handlers.Audit
+	Reports      *handlers.Reports
+	Dashboard    *handlers.Dashboard
 }
 
 func New(d Deps) http.Handler {
@@ -99,6 +101,7 @@ func New(d Deps) http.Handler {
 				r.Route("/transactions", func(r chi.Router) {
 					txRead := authz.Require(authz.TransactionsRead)
 					r.With(txRead).Get("/", d.Transactions.List)
+					r.With(txRead).Get("/count", d.Transactions.Count)
 					r.With(authz.Require(authz.TransactionsCreate)).Post("/", d.Transactions.Create)
 					r.With(txRead).Get("/{id}", d.Transactions.Get)
 					r.With(authz.Require(authz.TransactionsEdit)).Patch("/{id}", d.Transactions.Update)
@@ -106,7 +109,16 @@ func New(d Deps) http.Handler {
 					r.With(authz.Require(authz.TransactionsDeprecate)).Post("/{id}/deprecate", d.Transactions.Deprecate)
 				})
 				r.With(authz.Require(authz.AuditRead)).Get("/audit", d.Audit.List)
-				// Phase 5+: reports, dashboard, ...
+				r.Route("/reports", func(r chi.Router) {
+					r.Use(authz.Require(authz.ReportsRead))
+					r.Get("/daily", d.Reports.Daily)
+					r.Get("/range", d.Reports.Range)
+				})
+				r.Route("/dashboard", func(r chi.Router) {
+					r.Use(authz.Require(authz.DashboardRead))
+					r.Get("/summary", d.Dashboard.Summary)
+					r.Get("/chart", d.Dashboard.Chart)
+				})
 			})
 
 			// Platform routes (super admins only).

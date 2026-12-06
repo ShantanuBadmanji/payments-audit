@@ -1,0 +1,88 @@
+package analytics
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"pams/internal/store"
+)
+
+func TestNewPeriod(t *testing.T) {
+	ny, _ := time.LoadLocation("America/New_York")
+	// The DST spring-forward day is 23 hours long.
+	p, err := NewPeriod("2026-03-08", "2026-03-08", ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.To.Sub(p.From); got != 23*time.Hour {
+		t.Errorf("DST day length = %v", got)
+	}
+	if _, err := NewPeriod("2026-03-09", "2026-03-08", ny); err == nil {
+		t.Error("end before start must fail")
+	}
+	if _, err := NewPeriod("2025-01-01", "2026-01-02", ny); err == nil {
+		t.Error("367 days must fail")
+	}
+	if _, err := NewPeriod("2025-01-01", "2026-01-01", ny); err != nil {
+		t.Errorf("366 days: %v", err)
+	}
+}
+
+func TestLastDaysAndDates(t *testing.T) {
+	kolkata, _ := time.LoadLocation("Asia/Kolkata")
+	now := time.Date(2026, 3, 1, 20, 0, 0, 0, time.UTC) // already Mar 2 in Kolkata
+	cur, prev := LastDays(7, kolkata, now)
+	if cur.Start != "2026-02-24" || cur.End != "2026-03-02" || prev.Start != "2026-02-17" || prev.End != "2026-02-23" {
+		t.Fatalf("cur %s..%s prev %s..%s", cur.Start, cur.End, prev.Start, prev.End)
+	}
+	if got := strings.Join(cur.Dates(), ","); got != "2026-02-24,2026-02-25,2026-02-26,2026-02-27,2026-02-28,2026-03-01,2026-03-02" {
+		t.Errorf("dates = %s", got)
+	}
+}
+
+func TestAssemble(t *testing.T) {
+	p, _ := NewPeriod("2026-03-01", "2026-03-03", time.UTC)
+	res := &store.SummaryResult{
+		Totals: []store.SummaryRow{
+			{Currency: "EUR", Transactions: 1, Total: 500},
+			{Currency: "USD", Transactions: 3, Total: 1200},
+			{Currency: "AUD", Transactions: 1, Total: 100},
+		},
+		Groups: []store.SummaryRow{
+			{Currency: "USD", Key: "bakery", Total: 300},
+			{Currency: "USD", Key: "coffee", Total: 900},
+			{Currency: "USD", Key: "cold", Total: 300},
+			{Currency: "EUR", Key: "coffee", Total: 500},
+		},
+		Days: []store.SummaryRow{
+			{Currency: "USD", Date: "2026-03-01", Transactions: 2, Total: 700},
+			{Currency: "USD", Date: "2026-03-03", Transactions: 1, Total: 500},
+		},
+	}
+	out := Assemble(res, p, "USD", true)
+	var codes []string
+	for _, c := range out {
+		codes = append(codes, c.Currency)
+	}
+	if strings.Join(codes, ",") != "USD,AUD,EUR" {
+		t.Fatalf("currency order = %v (org currency first, then alphabetical)", codes)
+	}
+	usd := out[0]
+	var keys []string
+	for _, g := range usd.Groups {
+		keys = append(keys, g.Key)
+	}
+	if strings.Join(keys, ",") != "coffee,bakery,cold" {
+		t.Errorf("group order = %v (largest total first, ties by name)", keys)
+	}
+	if len(usd.Days) != 3 || usd.Days[1].Date != "2026-03-02" || usd.Days[1].Total != 0 || usd.Days[2].Total != 500 {
+		t.Errorf("days = %+v", usd.Days)
+	}
+	if aud := out[1]; len(aud.Groups) != 0 || aud.Groups == nil || len(aud.Days) != 3 {
+		t.Errorf("AUD = %+v (groups must be an empty list, days zero-filled)", aud)
+	}
+	if noDays := Assemble(res, p, "USD", false); noDays[0].Days != nil {
+		t.Error("days requested off")
+	}
+}

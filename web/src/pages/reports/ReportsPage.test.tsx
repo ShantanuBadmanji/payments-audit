@@ -1,0 +1,123 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addDays, todayIn } from '../../lib/dates';
+import { makeCurrency, makeReport } from '../../test/reports';
+import { callsTo, makeProfile, mockFetch, renderApp } from '../../test/utils';
+import ReportsPage from './ReportsPage';
+
+const auditor = makeProfile({ permissions: ['reports:read'] });
+const today = todayIn('Asia/Kolkata');
+
+describe('ReportsPage', () => {
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => 'blob:report');
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows today's report on arrival, with totals, status split and group table", async () => {
+    const fetchMock = mockFetch({ 'GET /reports/range': () => ({ status: 200, body: makeReport() }) });
+    renderApp(<ReportsPage />, { profile: auditor });
+
+    await screen.findByRole('region', { name: 'Totals by item group, USD' });
+    expect(screen.getByText('Total sales').parentElement).toHaveTextContent('$14.00');
+    const url = callsTo(fetchMock, 'GET', '/reports/range')[0].url;
+    expect([url.searchParams.get('startDate'), url.searchParams.get('endDate'), url.searchParams.get('groupBy')]).toEqual([
+      today,
+      today,
+      'group',
+    ]);
+    expect(screen.getByRole('img', { name: /By status: Fulfilled \$6\.00 \(43%\), Pending \$4\.50 \(32%\), Failed \$3\.50 \(25%\)/ })).toBeInTheDocument();
+
+    const table = within(screen.getByRole('region', { name: 'Totals by item group, USD' })).getByRole('table');
+    const rows = within(table).getAllByRole('row').map((r) => r.textContent);
+    expect(rows[1]).toBe('coffee23$10.50$6.00$4.50$0.00');
+    expect(rows.at(-1)).toBe('All groups24$14.00$6.00$4.50$3.50');
+    // One day: no per-day chart.
+    expect(screen.queryByRole('region', { name: 'Sales per day' })).not.toBeInTheDocument();
+  });
+
+  it('applies new dates and grouping only when Generate is pressed', async () => {
+    const fetchMock = mockFetch({
+      'GET /reports/range': (_, url) => ({
+        status: 200,
+        body:
+          url.searchParams.get('groupBy') === 'tags'
+            ? makeReport({
+                groupBy: 'tags',
+                start: addDays(today, -6),
+                end: today,
+                currencies: [
+                  makeCurrency({
+                    groups: [{ key: '', transactions: 1, quantity: 1, total: 350, fulfilled: 0, pending: 0, failed: 350 }],
+                    days: Array.from({ length: 7 }, (_, i) => ({ date: addDays(today, i - 6), transactions: 0, total: 0 })),
+                  }),
+                ],
+              })
+            : makeReport(),
+      }),
+    });
+    renderApp(<ReportsPage />, { profile: auditor });
+    await screen.findByRole('region', { name: 'Totals by item group, USD' });
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Tag' }));
+    await userEvent.click(screen.getByRole('button', { name: /Dates/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Last 7 days' }));
+    expect(callsTo(fetchMock, 'GET', '/reports/range')).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Generate' }));
+    expect(await screen.findByRole('region', { name: 'Totals by tag, USD' })).toBeInTheDocument();
+    const url = callsTo(fetchMock, 'GET', '/reports/range')[1].url;
+    expect([url.searchParams.get('startDate'), url.searchParams.get('endDate'), url.searchParams.get('groupBy')]).toEqual([
+      addDays(today, -6),
+      today,
+      'tags',
+    ]);
+    expect(screen.getAllByText('Untagged').length).toBeGreaterThan(0);
+    expect(screen.getByText(/rows can add up to more than the total/)).toBeInTheDocument();
+    // Several days: sales per day appear too.
+    expect(screen.getByRole('region', { name: 'Sales per day' })).toBeInTheDocument();
+  });
+
+  it('exports the report on screen as a workbook', async () => {
+    const fetchMock = mockFetch({
+      'GET /reports/range': (_, url) =>
+        url.searchParams.get('format') === 'xlsx' ? { status: 200, body: {} } : { status: 200, body: makeReport() },
+    });
+    renderApp(<ReportsPage />, { profile: auditor });
+    await screen.findByRole('region', { name: 'Totals by item group, USD' });
+    await userEvent.click(screen.getByRole('button', { name: 'Export to Excel' }));
+
+    expect(await screen.findByText('Report downloaded')).toBeInTheDocument();
+    const xlsx = callsTo(fetchMock, 'GET', '/reports/range').find((c) => c.url.searchParams.get('format') === 'xlsx')!;
+    expect(xlsx.url.searchParams.get('startDate')).toBe(today);
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
+  });
+
+  it('shows each currency separately', async () => {
+    mockFetch({
+      'GET /reports/range': () => ({
+        status: 200,
+        body: makeReport({ currencies: [makeCurrency(), makeCurrency({ currency: 'EUR', total: 250 })] }),
+      }),
+    });
+    renderApp(<ReportsPage />, { profile: auditor });
+    expect(await screen.findByRole('heading', { name: 'Sales in USD' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Sales in EUR' })).toBeInTheDocument();
+    expect(screen.getAllByText('€2.50').length).toBeGreaterThan(0);
+  });
+
+  it('explains a report the server refuses', async () => {
+    mockFetch({
+      'GET /reports/range': () => ({
+        status: 400,
+        body: { error: 'validation failed', fields: { endDate: 'the range can cover at most 366 days' } },
+      }),
+    });
+    renderApp(<ReportsPage />, { profile: auditor });
+    expect(await screen.findByRole('alert')).toHaveTextContent('the range can cover at most 366 days');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeDisabled());
+  });
+});

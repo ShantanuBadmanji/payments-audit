@@ -42,8 +42,18 @@ export const txnKeys = {
   all: ['transactions'] as const,
   list: (f: TransactionFilter) => ['transactions', 'list', f] as const,
   detail: (id: string) => ['transactions', 'detail', id] as const,
+  /** Prefix of every pending-queue scope. */
   pending: ['transactions', 'pending'] as const,
+  pendingQueue: (start: string | null) => ['transactions', 'pending', start ?? 'any'] as const,
+  count: (f: TransactionCountFilter) => ['transactions', 'count', f] as const,
 };
+
+export interface TransactionCountFilter {
+  status?: FulfillmentStatus;
+  /** YYYY-MM-DD in the org's timezone, inclusive. */
+  start?: string;
+  end?: string;
+}
 
 export const auditKeys = {
   all: ['audit'] as const,
@@ -76,15 +86,32 @@ export const hasPendingLines = (t: Transaction) =>
 
 /**
  * Transactions with pending lines, oldest first: the counter's work queue.
- * Polls while the page is visible (the spec's alternative to change streams).
+ * `start` (YYYY-MM-DD in the org's timezone) leaves out older orders; null
+ * shows every date. Polls while the page is visible (the spec's alternative
+ * to change streams).
  */
-export function usePendingQueue(enabled = true) {
+export function usePendingQueue(start: string | null, enabled = true) {
   return useQuery({
-    queryKey: txnKeys.pending,
+    queryKey: txnKeys.pendingQueue(start),
     queryFn: ({ signal }) =>
-      api<Page<Transaction>>(`/transactions${query({ status: 'PENDING', order: 'oldest', limit: 50 })}`, { signal }),
+      api<Page<Transaction>>(
+        `/transactions${query({ status: 'PENDING', order: 'oldest', start: start ?? undefined, limit: 50 })}`,
+        { signal },
+      ),
     enabled,
     refetchInterval: PENDING_POLL_MS,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** How many transactions match f, across every page. */
+export function useTransactionCount(f: TransactionCountFilter, enabled = true) {
+  return useQuery({
+    queryKey: txnKeys.count(f),
+    queryFn: ({ signal }) => api<{ count: number }>(`/transactions/count${query({ ...f })}`, { signal }),
+    enabled,
+    refetchInterval: PENDING_POLL_MS,
+    select: (r) => r.count,
   });
 }
 
@@ -102,9 +129,9 @@ function useTxnMutation<V>(fn: (v: V) => Promise<Transaction>) {
     mutationFn: fn,
     onSuccess: (t) => {
       qc.setQueryData(txnKeys.detail(t.id), t);
-      // Update the pending queue in place so a finished order leaves it at
-      // once; the refetch below then confirms it.
-      qc.setQueryData<Page<Transaction>>(txnKeys.pending, (q) =>
+      // Update the pending queues in place so a finished order leaves them
+      // at once; the refetch below then confirms it.
+      qc.setQueriesData<Page<Transaction>>({ queryKey: txnKeys.pending }, (q) =>
         q && { ...q, items: q.items.flatMap((x) => (x.id !== t.id ? [x] : hasPendingLines(t) ? [t] : [])) },
       );
       void qc.invalidateQueries({ queryKey: txnKeys.all });

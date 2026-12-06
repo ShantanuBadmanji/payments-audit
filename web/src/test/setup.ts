@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom/vitest';
+import { notifications } from '@mantine/notifications';
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
@@ -8,6 +9,9 @@ configure({ asyncUtilTimeout: 4000 });
 
 afterEach(() => {
   cleanup();
+  // Notifications live in a module-level store; don't let them leak between tests.
+  notifications.clean();
+  localStorage.clear();
 });
 
 // jsdom lacks these browser APIs that Mantine uses.

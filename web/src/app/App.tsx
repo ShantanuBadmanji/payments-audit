@@ -17,6 +17,8 @@ const PAGES: Record<string, LazyExoticComponent<ComponentType>> = {
   '/transactions': lazy(() => import('../pages/transactions/TransactionsPage')),
   '/customers': lazy(() => import('../pages/customers/CustomersPage')),
   '/items': lazy(() => import('../pages/items/ItemsPage')),
+  '/dashboard': lazy(() => import('../pages/dashboard/DashboardPage')),
+  '/reports': lazy(() => import('../pages/reports/ReportsPage')),
 };
 
 function SectionRoute({ item }: { item: NavItem }) {

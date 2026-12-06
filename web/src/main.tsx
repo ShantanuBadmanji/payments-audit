@@ -6,6 +6,7 @@ import '@fontsource/roboto-slab/600.css';
 import '@fontsource/roboto-slab/700.css';
 import '@mantine/core/styles.css';
 import '@mantine/dates/styles.css';
+import '@mantine/charts/styles.css';
 import '@mantine/notifications/styles.css';
 import './theme/tokens.css';
 

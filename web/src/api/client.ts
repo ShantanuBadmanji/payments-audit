@@ -86,7 +86,8 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, message, fields, details);
 }
 
-export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+/** Sends a request, refreshing the session once on 401; throws ApiError on failure. */
+async function request(path: string, opts: RequestOptions = {}): Promise<Response> {
   const { method = 'GET', body, signal } = opts;
   const send = () =>
     fetch(`${API_BASE}${path}`, {
@@ -104,6 +105,35 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
     if (res.status === 401) onUnauthorized?.();
   }
   if (!res.ok) throw await toApiError(res);
+  return res;
+}
+
+export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const res = await request(path, opts);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/**
+ * Downloads a file through the API (so an expired session is refreshed
+ * first) and hands it to the browser as a save. Returns the file name.
+ */
+export async function download(path: string, fallbackName: string): Promise<string> {
+  const res = await request(path);
+  const disposition = res.headers.get('Content-Disposition') ?? '';
+  const raw = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition)?.[1];
+  const name = raw ? decodeURIComponent(raw) : fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    // Let the click start the download before releasing the blob.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return name;
 }

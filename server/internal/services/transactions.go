@@ -144,8 +144,57 @@ func (s *TransactionService) Get(ctx context.Context, orgID, id models.ID) (*mod
 // timezone.
 func (s *TransactionService) List(ctx context.Context, orgID models.ID, q TransactionQuery) (*Page[models.Transaction], error) {
 	fields := map[string]string{}
-	sq := store.TxnQuery{Limit: clampLimit(q.Limit, defaultTxnPage, maxTxnPage)}
+	sq, err := s.storeQuery(ctx, orgID, q, fields)
+	if err != nil {
+		return nil, err
+	}
+	switch q.Order {
+	case "", "newest":
+	case "oldest":
+		sq.OldestFirst = true
+	default:
+		fields["order"] = "must be one of: newest, oldest"
+	}
+	if q.After != "" {
+		c, err := store.ParseTimeCursor(q.After)
+		if err != nil {
+			fields["after"] = "is not a valid cursor"
+		}
+		sq.After = c
+	}
+	if len(fields) > 0 {
+		return nil, apperr.Invalid(fields)
+	}
 
+	limit := clampLimit(q.Limit, defaultTxnPage, maxTxnPage)
+	sq.Limit = limit + 1
+	rows, err := s.st.Transactions.List(ctx, orgID, sq)
+	if err != nil {
+		return nil, err
+	}
+	return pageOf(rows, limit, func(t models.Transaction) string {
+		return store.TimeCursor{At: t.CreatedAt, ID: t.ID}.String()
+	}), nil
+}
+
+// Count returns how many transactions match q's filters, as List would
+// return across all its pages; Order, After and Limit are ignored.
+func (s *TransactionService) Count(ctx context.Context, orgID models.ID, q TransactionQuery) (int64, error) {
+	fields := map[string]string{}
+	sq, err := s.storeQuery(ctx, orgID, q, fields)
+	if err != nil {
+		return 0, err
+	}
+	if len(fields) > 0 {
+		return 0, apperr.Invalid(fields)
+	}
+	return s.st.Transactions.Count(ctx, orgID, sq)
+}
+
+// storeQuery parses q's filters, recording invalid ones in fields; the
+// error is for failures other than validation.
+func (s *TransactionService) storeQuery(ctx context.Context, orgID models.ID, q TransactionQuery, fields map[string]string) (store.TxnQuery, error) {
+	var sq store.TxnQuery
 	switch st := strings.ToUpper(q.Status); st {
 	case "", models.LinePending, models.LineFulfilled, models.LineFailed:
 		sq.Status = st
@@ -158,13 +207,6 @@ func (s *TransactionService) List(ctx context.Context, orgID models.ID, q Transa
 	default:
 		fields["deprecated"] = "must be one of: exclude, include, only"
 	}
-	switch q.Order {
-	case "", "newest":
-	case "oldest":
-		sq.OldestFirst = true
-	default:
-		fields["order"] = "must be one of: newest, oldest"
-	}
 	if q.CustomerID != "" {
 		id, err := bson.ObjectIDFromHex(q.CustomerID)
 		if err != nil {
@@ -172,51 +214,33 @@ func (s *TransactionService) List(ctx context.Context, orgID models.ID, q Transa
 		}
 		sq.CustomerID = id
 	}
-	if q.After != "" {
-		c, err := store.ParseTimeCursor(q.After)
-		if err != nil {
-			fields["after"] = "is not a valid cursor"
-		}
-		sq.After = c
+	if q.Start == "" && q.End == "" {
+		return sq, nil
 	}
-	if q.Start != "" || q.End != "" {
-		org, err := s.st.Orgs.ByID(ctx, orgID)
-		if err != nil {
-			return nil, err
-		}
-		loc, err := utils.LoadTimezone(org.Timezone)
-		if err != nil {
-			return nil, fmt.Errorf("org %s timezone: %w", orgID.Hex(), err)
-		}
-		if q.Start != "" {
-			if sq.From, err = utils.ParseDate(q.Start, loc); err != nil {
-				fields["start"] = "must be a date like 2026-01-31"
-			}
-		}
-		if q.End != "" {
-			if end, err := utils.ParseDate(q.End, loc); err != nil {
-				fields["end"] = "must be a date like 2026-01-31"
-			} else {
-				sq.To = time.Date(end.Year(), end.Month(), end.Day()+1, 0, 0, 0, 0, loc)
-			}
-		}
-		if !sq.From.IsZero() && !sq.To.IsZero() && !sq.To.After(sq.From) {
-			fields["end"] = "must not be before the start date"
-		}
-	}
-	if len(fields) > 0 {
-		return nil, apperr.Invalid(fields)
-	}
-
-	limit := sq.Limit
-	sq.Limit++
-	rows, err := s.st.Transactions.List(ctx, orgID, sq)
+	org, err := s.st.Orgs.ByID(ctx, orgID)
 	if err != nil {
-		return nil, err
+		return sq, err
 	}
-	return pageOf(rows, limit, func(t models.Transaction) string {
-		return store.TimeCursor{At: t.CreatedAt, ID: t.ID}.String()
-	}), nil
+	loc, err := utils.LoadTimezone(org.Timezone)
+	if err != nil {
+		return sq, fmt.Errorf("org %s timezone: %w", orgID.Hex(), err)
+	}
+	if q.Start != "" {
+		if sq.From, err = utils.ParseDate(q.Start, loc); err != nil {
+			fields["start"] = "must be a date like 2026-01-31"
+		}
+	}
+	if q.End != "" {
+		if end, err := utils.ParseDate(q.End, loc); err != nil {
+			fields["end"] = "must be a date like 2026-01-31"
+		} else {
+			sq.To = time.Date(end.Year(), end.Month(), end.Day()+1, 0, 0, 0, 0, loc)
+		}
+	}
+	if !sq.From.IsZero() && !sq.To.IsZero() && !sq.To.After(sq.From) {
+		fields["end"] = "must not be before the start date"
+	}
+	return sq, nil
 }
 
 // ---- writes ----

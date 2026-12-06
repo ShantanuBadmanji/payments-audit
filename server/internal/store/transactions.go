@@ -125,11 +125,8 @@ func (s *TransactionStore) Replace(ctx context.Context, orgID models.ID, t *mode
 	return nil
 }
 
-// List returns transactions newest first, or oldest first with q.OldestFirst.
-func (s *TransactionStore) List(ctx context.Context, orgID models.ID, q TxnQuery) ([]models.Transaction, error) {
-	if err := requireOrg("transactions.List", orgID); err != nil {
-		return nil, err
-	}
+// txnFilter matches q's transactions in the org; paging is the caller's.
+func txnFilter(orgID models.ID, q TxnQuery) bson.D {
 	f := bson.D{{Key: "orgId", Value: orgID}}
 	switch q.Deprecated {
 	case DeprecatedInclude:
@@ -154,6 +151,15 @@ func (s *TransactionStore) List(ctx context.Context, orgID models.ID, q TxnQuery
 	if !q.CustomerID.IsZero() {
 		f = append(f, bson.E{Key: "customer._id", Value: q.CustomerID})
 	}
+	return f
+}
+
+// List returns transactions newest first, or oldest first with q.OldestFirst.
+func (s *TransactionStore) List(ctx context.Context, orgID models.ID, q TxnQuery) ([]models.Transaction, error) {
+	if err := requireOrg("transactions.List", orgID); err != nil {
+		return nil, err
+	}
+	f := txnFilter(orgID, q)
 	if q.OldestFirst {
 		if q.After != nil {
 			f = append(f, newerThan("createdAt", q.After))
@@ -164,6 +170,16 @@ func (s *TransactionStore) List(ctx context.Context, orgID models.ID, q TxnQuery
 		f = append(f, olderThan("createdAt", q.After))
 	}
 	return findAll[models.Transaction](ctx, s.c, f, newestFirst("createdAt", q.Limit))
+}
+
+// Count returns how many transactions match q; order, cursor and limit
+// are ignored.
+func (s *TransactionStore) Count(ctx context.Context, orgID models.ID, q TxnQuery) (int64, error) {
+	if err := requireOrg("transactions.Count", orgID); err != nil {
+		return 0, err
+	}
+	n, err := s.c.CountDocuments(ctx, txnFilter(orgID, q))
+	return n, mapErr(err)
 }
 
 // ---- Audit log listing ----

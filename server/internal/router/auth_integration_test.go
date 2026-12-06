@@ -30,6 +30,8 @@ type resp struct {
 	code    int
 	body    map[string]any
 	cookies map[string]string
+	raw     []byte // the body as sent, for non-JSON responses
+	header  http.Header
 }
 
 func (c apiClient) do(method, path, body string, cookies map[string]string) resp {
@@ -43,7 +45,7 @@ func (c apiClient) do(method, path, body string, cookies map[string]string) resp
 	}
 	rec := httptest.NewRecorder()
 	c.h.ServeHTTP(rec, req)
-	out := resp{code: rec.Code, body: map[string]any{}, cookies: map[string]string{}}
+	out := resp{code: rec.Code, body: map[string]any{}, cookies: map[string]string{}, raw: rec.Body.Bytes(), header: rec.Header()}
 	_ = json.Unmarshal(rec.Body.Bytes(), &out.body)
 	for _, ck := range rec.Result().Cookies() {
 		out.cookies[ck.Name] = ck.Value
@@ -75,6 +77,8 @@ func newIntegrationEnv(t *testing.T) testEnv {
 		Items:        &handlers.Items{Svc: services.NewItemService(d, st)},
 		Transactions: &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
 		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
+		Reports:      &handlers.Reports{Svc: services.NewReportService(st)},
+		Dashboard:    &handlers.Dashboard{Svc: services.NewReportService(st)},
 	})
 	return testEnv{c: apiClient{t: t, h: h}, st: st, d: d}
 }

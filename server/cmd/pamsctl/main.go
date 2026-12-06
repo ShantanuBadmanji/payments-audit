@@ -33,6 +33,7 @@ Commands:
   ensure-indexes                      create collections and indexes
   create-superadmin -email E -name N  create a platform super admin
   seed-demo                           create a demo org with one user per system role
+  seed-history -owner EMAIL [-days N] backfill N days (default 29) of settled sales into an org
   purge-test-dbs                      empty leftover pams_test_* / pams_e2e_* databases
 
 Environment: MONGODB_URI (required), MONGODB_DB (default "pams").
@@ -56,6 +57,8 @@ func main() {
 		err = createSuperAdmin(ctx, os.Args[2:])
 	case "seed-demo":
 		err = seedDemo(ctx, os.Args[2:])
+	case "seed-history":
+		err = seedHistoryCmd(ctx, os.Args[2:])
 	case "purge-test-dbs":
 		err = withDB(ctx, func(d *db.DB) error {
 			purged, err := db.PurgeThrowawayDBs(ctx, d.Client)
@@ -208,6 +211,7 @@ func seedCatalog(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 		return fmt.Errorf("customer: %w", err)
 	}
 	custIDs := []string{bob.ID.Hex()}
+	refs := []models.CustomerRef{bob.Ref()}
 	for _, c := range []services.CustomerInput{
 		{DisplayName: "Alice Smith", Tags: []string{"vip"}, AssociationIDs: []string{bob.ID.Hex()}},
 		{DisplayName: "Priya Patel"},
@@ -218,6 +222,7 @@ func seedCatalog(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 			return fmt.Errorf("customer %s: %w", c.DisplayName, err)
 		}
 		custIDs = append(custIDs, created.ID.Hex())
+		refs = append(refs, created.Ref())
 	}
 
 	page, err := items.List(ctx, owner.OrgID, services.ItemQuery{})
@@ -240,7 +245,11 @@ func seedCatalog(ctx context.Context, d *db.DB, st *store.Store, owner *authz.Pr
 			return fmt.Errorf("transaction %d: %w", i+1, err)
 		}
 	}
-	fmt.Println("  + 8 sample items, 4 sample customers, 4 sample transactions")
+	n, err := seedHistory(ctx, d, st, owner, page.Items, refs, 29)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("  + 8 sample items, 4 sample customers, 4 sales today and %d over the previous 29 days\n", n)
 	return nil
 }
 

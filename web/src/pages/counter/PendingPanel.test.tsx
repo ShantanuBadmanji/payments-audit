@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { LineStatusChange } from '../../api/transactions';
 import type { Transaction } from '../../api/types';
+import { addDays, todayIn } from '../../lib/dates';
 import { callsTo, makeLine, makeProfile, makeTransaction, mockFetch, page, renderApp } from '../../test/utils';
 import CounterPage from './CounterPage';
 
@@ -27,9 +28,24 @@ function queue() {
   ];
 }
 
-/** A server whose fulfillment endpoint really changes what the queue returns. */
-function mockServer(pending: Transaction[] = queue()) {
-  let txns = pending;
+function forgotten() {
+  return makeTransaction({
+    id: 't0',
+    customer: { id: 'c4', displayName: 'Old Order', slug: 'old-order' },
+    createdAt: '2026-01-02T09:00:00Z',
+    lineItems: [makeLine({ lineId: 'l0', name: 'Scone' })],
+  });
+}
+
+/**
+ * A server whose fulfillment endpoint really changes what the queue returns.
+ * `older` orders are from earlier days: a queue with a start date leaves them
+ * out, and the count of orders up to an end date reports them.
+ */
+function mockServer(pending: Transaction[] = queue(), older: Transaction[] = []) {
+  let txns = [...older, ...pending];
+  const olderIds = new Set(older.map((t) => t.id));
+  const isPending = (t: Transaction) => t.lineItems.some((l) => l.fulfillmentStatus === 'PENDING');
   const fulfil = (id: string) => (body: unknown) => {
     const { lines } = body as { lines: LineStatusChange[] };
     const t = txns.find((x) => x.id === id)!;
@@ -49,10 +65,13 @@ function mockServer(pending: Transaction[] = queue()) {
     'GET /transactions': (_, url) => {
       expect(url.searchParams.get('status')).toBe('PENDING');
       expect(url.searchParams.get('order')).toBe('oldest');
-      return {
-        status: 200,
-        body: page(txns.filter((t) => t.lineItems.some((l) => l.fulfillmentStatus === 'PENDING'))),
-      };
+      const dated = url.searchParams.has('start');
+      return { status: 200, body: page(txns.filter((t) => isPending(t) && !(dated && olderIds.has(t.id)))) };
+    },
+    'GET /transactions/count': (_, url) => {
+      expect(url.searchParams.get('status')).toBe('PENDING');
+      expect(url.searchParams.get('end')).not.toBeNull();
+      return { status: 200, body: { count: txns.filter((t) => isPending(t) && olderIds.has(t.id)).length } };
     },
     'PATCH /transactions/t1/fulfillment': fulfil('t1'),
     'PATCH /transactions/t2/fulfillment': fulfil('t2'),
@@ -128,7 +147,56 @@ describe('PendingPanel', () => {
   it('says when nothing is waiting', async () => {
     mockServer([]);
     renderApp(<CounterPage />, { profile: cashier });
-    expect(await screen.findByText(/Nothing waiting/)).toBeInTheDocument();
+    expect(await screen.findByText(/Nothing waiting from today/)).toBeInTheDocument();
+    expect(screen.queryByText(/earlier days/)).not.toBeInTheDocument();
+  });
+
+  it("shows today's orders by default and counts the ones left from earlier days", async () => {
+    const fetchMock = mockServer(queue(), [forgotten()]);
+    renderApp(<CounterPage />, { profile: cashier });
+
+    const panel = await screen.findByRole('region', { name: 'Pending orders' });
+    expect(within(panel).getByRole('radio', { name: 'Today' })).toBeChecked();
+    expect(await within(panel).findAllByRole('article')).toHaveLength(2);
+    const today = todayIn('Asia/Kolkata');
+    expect(callsTo(fetchMock, 'GET', '/transactions')[0].url.searchParams.get('start')).toBe(today);
+    expect(await within(panel).findByText(/1 order from earlier days still pending/)).toBeInTheDocument();
+    expect(callsTo(fetchMock, 'GET', '/transactions/count')[0].url.searchParams.get('end')).toBe(addDays(today, -1));
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Show all' }));
+    expect(await within(panel).findByRole('article', { name: 'Order for Old Order' })).toBeInTheDocument();
+    expect(within(panel).getByRole('radio', { name: 'All' })).toBeChecked();
+    expect(within(panel).queryByText(/earlier days/)).not.toBeInTheDocument();
+    expect(callsTo(fetchMock, 'GET', '/transactions').at(-1)!.url.searchParams.has('start')).toBe(false);
+    expect(localStorage.getItem('pams.pendingScope')).toBe('"all"');
+  });
+
+  it('widens the queue to the last 7 days', async () => {
+    const fetchMock = mockServer();
+    renderApp(<CounterPage />, { profile: cashier });
+
+    const panel = await screen.findByRole('region', { name: 'Pending orders' });
+    await within(panel).findAllByRole('article');
+    await userEvent.click(within(panel).getByRole('radio', { name: '7 days' }));
+    const today = todayIn('Asia/Kolkata');
+    await waitFor(() =>
+      expect(callsTo(fetchMock, 'GET', '/transactions').at(-1)!.url.searchParams.get('start')).toBe(addDays(today, -6)),
+    );
+    await waitFor(() =>
+      expect(callsTo(fetchMock, 'GET', '/transactions/count').at(-1)!.url.searchParams.get('end')).toBe(addDays(today, -7)),
+    );
+  });
+
+  it('remembers the chosen scope on this device', async () => {
+    localStorage.setItem('pams.pendingScope', '"all"');
+    const fetchMock = mockServer(queue(), [forgotten()]);
+    renderApp(<CounterPage />, { profile: cashier });
+
+    const panel = await screen.findByRole('region', { name: 'Pending orders' });
+    expect(await within(panel).findAllByRole('article')).toHaveLength(3);
+    expect(within(panel).getByRole('radio', { name: 'All' })).toBeChecked();
+    expect(callsTo(fetchMock, 'GET', '/transactions')[0].url.searchParams.has('start')).toBe(false);
+    expect(callsTo(fetchMock, 'GET', '/transactions/count')).toHaveLength(0);
   });
 
   it('is not shown to staff who cannot fulfill orders', async () => {

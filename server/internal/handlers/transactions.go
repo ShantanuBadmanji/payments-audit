@@ -32,6 +32,21 @@ func (h *Transactions) List(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, page)
 }
 
+// Count takes List's filters and answers {"count": n}, e.g. for the
+// pending orders outside the counter's chosen dates.
+func (h *Transactions) Count(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	n, err := h.Svc.Count(r.Context(), authz.MustFromContext(r.Context()).OrgID, services.TransactionQuery{
+		Start: q.Get("start"), End: q.Get("end"), Status: q.Get("status"),
+		CustomerID: q.Get("customerId"), Deprecated: q.Get("deprecated"),
+	})
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]int64{"count": n})
+}
+
 func (h *Transactions) Get(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, errNoTxn)
 	if err != nil {

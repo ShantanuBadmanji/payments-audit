@@ -153,3 +153,72 @@ func TestPendingQueue(t *testing.T) {
 		t.Fatalf("bad order: %v", r.body)
 	}
 }
+
+// TestPendingCount covers the counter's date-scoped queue: today's pending
+// orders, and a count of the older ones it leaves out.
+func TestPendingCount(t *testing.T) {
+	e := newIntegrationEnv(t)
+	owner, orgA := e.signupOrgWith("owner@count.test", "USD", "Asia/Kolkata")
+	cashier := e.addStaff(orgA, "Cashier", "cashier@count.test")
+	item := str(e.expect(201, "POST", "/api/v1/items", `{"name":"Tea","price":100,"group":"tea"}`, owner).body, "id")
+	cust := str(e.expect(201, "POST", "/api/v1/customers", `{"displayName":"Alice"}`, owner).body, "id")
+	var ids []string
+	for range 4 {
+		r := e.expect(201, "POST", "/api/v1/transactions", fmt.Sprintf(`{"customerId":%q,"lines":[{"itemId":%q,"quantity":1}]}`, cust, item), owner)
+		ids = append(ids, str(r.body, "id"))
+	}
+	// Two forgotten orders from earlier days, one of them since deprecated.
+	e.setTxn(ids[0], bson.D{{Key: "createdAt", Value: time.Now().Add(-72 * time.Hour)}})
+	e.setTxn(ids[1], bson.D{{Key: "createdAt", Value: time.Now().Add(-48 * time.Hour)}, {Key: "deprecated", Value: true}})
+
+	kol, _ := time.LoadLocation("Asia/Kolkata")
+	today := time.Now().In(kol).Format("2006-01-02")
+	yesterday := time.Now().In(kol).AddDate(0, 0, -1).Format("2006-01-02")
+	count := func(query string, who cookies) float64 {
+		t.Helper()
+		n, ok := e.expect(200, "GET", "/api/v1/transactions/count?"+query, "", who).body["count"].(float64)
+		if !ok {
+			t.Fatalf("count?%s: no count", query)
+		}
+		return n
+	}
+
+	if got := names(e.expect(200, "GET", "/api/v1/transactions?status=PENDING&order=oldest&start="+today+"&end="+today, "", cashier), "id"); !slices.Equal(got, ids[2:]) {
+		t.Fatalf("today's queue = %v, want %v", got, ids[2:])
+	}
+	for _, c := range []struct {
+		query string
+		want  float64
+	}{
+		{"status=PENDING", 3},
+		{"status=pending&end=" + yesterday, 1}, // deprecated orders are left out
+		{"status=PENDING&end=" + yesterday + "&deprecated=include", 2},
+		{"status=PENDING&start=" + today + "&end=" + today, 2},
+		{"status=FULFILLED", 0},
+	} {
+		if got := count(c.query, cashier); got != c.want {
+			t.Errorf("count?%s = %v, want %v", c.query, got, c.want)
+		}
+	}
+	// Order, cursor and limit don't apply to a count.
+	if got := count("status=PENDING&order=sideways&limit=1", cashier); got != 3 {
+		t.Errorf("count ignores paging: %v", got)
+	}
+
+	r := e.expect(400, "GET", "/api/v1/transactions/count?status=LOST&start=yesterday&customerId=nope", "", owner)
+	for _, f := range []string{"status", "start", "customerId"} {
+		if str(r.body, "fields", f) == "" {
+			t.Errorf("missing field error %q: %v", f, r.body)
+		}
+	}
+	if r := e.expect(400, "GET", "/api/v1/transactions/count?start="+today+"&end="+yesterday, "", owner); str(r.body, "fields", "end") == "" {
+		t.Errorf("end before start: %v", r.body)
+	}
+
+	// Another org sees none of them.
+	other, _ := e.signupOrg("owner@count-b.test")
+	if got := count("status=PENDING", other); got != 0 {
+		t.Errorf("other org counts %v", got)
+	}
+	e.expect(401, "GET", "/api/v1/transactions/count", "", nil)
+}

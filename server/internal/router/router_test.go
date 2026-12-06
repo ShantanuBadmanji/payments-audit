@@ -34,6 +34,8 @@ func newTestRouter() http.Handler {
 		Items:        &handlers.Items{},
 		Transactions: &handlers.Transactions{},
 		Audit:        &handlers.Audit{},
+		Reports:      &handlers.Reports{},
+		Dashboard:    &handlers.Dashboard{},
 	})
 }
 

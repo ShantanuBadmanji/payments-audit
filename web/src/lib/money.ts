@@ -58,3 +58,33 @@ export function currencySymbol(currency: string, locale?: string): string {
     .find((p) => p.type === 'currency');
   return part?.value ?? currency;
 }
+
+/** Minor units as a number in the main unit, for charts: (1250, 'USD') -> 12.5. */
+export function toMajor(minor: number, currency: string): number {
+  return minor / 10 ** minorUnits(currency);
+}
+
+/** A main-unit amount, compact for axes and bar ends: 1250 -> "$1.3K". */
+export function formatMajorCompact(major: number, currency: string, locale?: string): string {
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency,
+    notation: 'compact',
+    maximumFractionDigits: major !== 0 && Math.abs(major) < 10 ? minorUnits(currency) : 1,
+  }).format(major);
+}
+
+/** A main-unit amount in full, for tooltips: 12.5 -> "$12.50". */
+export function formatMajor(major: number, currency: string, locale?: string): string {
+  const digits = minorUnits(currency);
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(major);
+}
+
+export function formatCount(n: number, locale?: string): string {
+  return new Intl.NumberFormat(locale).format(n);
+}

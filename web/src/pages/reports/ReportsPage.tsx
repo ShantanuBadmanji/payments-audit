@@ -1,0 +1,259 @@
+import { Alert, Button, Card, Center, Grid, Group, Loader, SegmentedControl, SimpleGrid, Stack, Table, Text, Title } from '@mantine/core';
+import { DatePickerInput, type DatesRangeValue } from '@mantine/dates';
+import { notifications } from '@mantine/notifications';
+import { IconAlertCircle, IconFileSpreadsheet, IconRefresh } from '@tabler/icons-react';
+import { useId, useState } from 'react';
+import { isApiError } from '../../api/client';
+import { downloadReport, useReport, type CurrencySummary, type GroupBy, type ReportParams } from '../../api/reports';
+import { useAuth } from '../../auth/useAuth';
+import { PageHeader } from '../../components/PageHeader';
+import { groupName, SalesByGroup, SalesOverTime } from '../../components/charts/SalesCharts';
+import { StatTile } from '../../components/charts/StatTile';
+import { StatusSplit } from '../../components/charts/StatusSplit';
+import { addDays, todayIn } from '../../lib/dates';
+import { formatCount, formatMoney } from '../../lib/money';
+import { GROUP_BY_OPTIONS, periodLabel } from '../../lib/reports';
+
+const num = { fontVariantNumeric: 'tabular-nums' } as const;
+
+function sameParams(a: ReportParams, b: ReportParams) {
+  return a.start === b.start && a.end === b.end && a.groupBy === b.groupBy;
+}
+
+export default function ReportsPage() {
+  const { profile } = useAuth();
+  const tz = profile?.org?.timezone ?? 'UTC';
+  const today = todayIn(tz);
+  const [range, setRange] = useState<DatesRangeValue<string>>([today, today]);
+  const [groupBy, setGroupBy] = useState<GroupBy>('group');
+  // The report shown; the inputs above apply when "Generate" is pressed.
+  const [applied, setApplied] = useState<ReportParams>({ start: today, end: today, groupBy: 'group' });
+  const [exporting, setExporting] = useState(false);
+  const report = useReport(applied);
+  const groupById = useId();
+
+  const draft: ReportParams | null = range[0] ? { start: range[0], end: range[1] ?? range[0], groupBy } : null;
+  const changed = draft !== null && !sameParams(draft, applied);
+
+  const generate = () => {
+    if (!draft) return;
+    if (changed) setApplied(draft);
+    else void report.refetch();
+  };
+  const exportReport = () => {
+    setExporting(true);
+    downloadReport(applied)
+      .then((name) => notifications.show({ color: 'teal', title: 'Report downloaded', message: name }))
+      .catch((err: unknown) =>
+        notifications.show({
+          color: 'red',
+          title: "Couldn't export the report",
+          message: isApiError(err) ? (Object.values(err.fields)[0] ?? err.message) : 'Check your connection and try again.',
+        }),
+      )
+      .finally(() => setExporting(false));
+  };
+
+  const firstOfMonth = `${today.slice(0, 8)}01`;
+  const lastMonthEnd = addDays(firstOfMonth, -1);
+  const data = report.data;
+
+  return (
+    <Stack>
+      <PageHeader
+        title="Reports"
+        actions={
+          <Button
+            variant="default"
+            leftSection={<IconFileSpreadsheet size={18} />}
+            onClick={exportReport}
+            loading={exporting}
+            disabled={!data || report.isError}
+          >
+            Export to Excel
+          </Button>
+        }
+      />
+      <Group gap="sm" align="flex-end">
+        <DatePickerInput
+          type="range"
+          label="Dates"
+          value={range}
+          onChange={setRange}
+          allowSingleDateInRange
+          maxDate={today}
+          valueFormat="D MMM YYYY"
+          presets={[
+            { value: [today, today], label: 'Today' },
+            { value: [addDays(today, -1), addDays(today, -1)], label: 'Yesterday' },
+            { value: [addDays(today, -6), today], label: 'Last 7 days' },
+            { value: [addDays(today, -29), today], label: 'Last 30 days' },
+            { value: [firstOfMonth, today], label: 'This month' },
+            { value: [`${lastMonthEnd.slice(0, 8)}01`, lastMonthEnd], label: 'Last month' },
+          ]}
+          w={{ base: '100%', xs: 260 }}
+        />
+        <Stack gap={4}>
+          <Text size="sm" fw={500} id={groupById}>
+            Group by
+          </Text>
+          <SegmentedControl
+            value={groupBy}
+            onChange={(v) => setGroupBy(v as GroupBy)}
+            data={GROUP_BY_OPTIONS}
+            aria-labelledby={groupById}
+          />
+        </Stack>
+        <Button leftSection={<IconRefresh size={18} />} onClick={generate} disabled={!draft} variant={changed ? 'filled' : 'default'}>
+          Generate
+        </Button>
+      </Group>
+
+      {report.isError ? (
+        <Alert color="red" icon={<IconAlertCircle size={18} />} title="Couldn't generate the report" role="alert">
+          {isApiError(report.error) ? (Object.values(report.error.fields)[0] ?? report.error.message) : 'Please try again.'}
+        </Alert>
+      ) : !data ? (
+        <Center py="xl">
+          <Loader aria-label="Loading report" />
+        </Center>
+      ) : (
+        // While a new report loads, the previous one stays, dimmed.
+        <Stack style={{ opacity: report.isPlaceholderData ? 0.55 : 1, transition: 'opacity 120ms' }} aria-busy={report.isFetching}>
+          <Text size="sm" c="dimmed">
+            {periodLabel(data.start, data.end)} · {data.timezone} · deprecated transactions are excluded
+            {changed && ' · press Generate to apply your changes'}
+          </Text>
+          {data.currencies.length === 0 ? (
+            <Card padding="lg">
+              <Text c="dimmed">No sales in this period.</Text>
+            </Card>
+          ) : (
+            data.currencies.map((c) => (
+              <CurrencyReport key={c.currency} summary={c} groupBy={data.groupBy} titled={data.currencies.length > 1} />
+            ))
+          )}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
+function CurrencyReport({ summary: c, groupBy, titled }: { summary: CurrencySummary; groupBy: GroupBy; titled: boolean }) {
+  const days = c.days ?? [];
+  return (
+    <Stack gap="md">
+      {titled && (
+        <Title order={2} size="h4">
+          Sales in {c.currency}
+        </Title>
+      )}
+      <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
+        <StatTile label="Total sales" value={formatMoney(c.total, c.currency)} />
+        <StatTile label="Transactions" value={formatCount(c.transactions)} />
+        <StatTile label="Items sold" value={formatCount(c.quantity)} />
+        <StatTile
+          label="Average sale"
+          value={formatMoney(c.transactions > 0 ? Math.round(c.total / c.transactions) : 0, c.currency)}
+        />
+      </SimpleGrid>
+      <Card padding="md" component="section" aria-label={`Fulfillment status, ${c.currency}`}>
+        <Title order={3} size="h5" mb="sm">
+          By fulfillment status
+        </Title>
+        <StatusSplit amounts={c} currency={c.currency} />
+      </Card>
+      <Grid gap="md">
+        <Grid.Col span={{ base: 12, lg: days.length > 1 ? 5 : 12 }}>
+          <SalesByGroup groups={c.groups} currency={c.currency} groupBy={groupBy} total={c.total} />
+        </Grid.Col>
+        {days.length > 1 && (
+          <Grid.Col span={{ base: 12, lg: 7 }}>
+            <SalesOverTime days={days} currency={c.currency} />
+          </Grid.Col>
+        )}
+      </Grid>
+      <GroupTable summary={c} groupBy={groupBy} />
+    </Stack>
+  );
+}
+
+function GroupTable({ summary: c, groupBy }: { summary: CurrencySummary; groupBy: GroupBy }) {
+  const money = (v: number) => formatMoney(v, c.currency);
+  const label = groupBy === 'tags' ? 'Tag' : 'Item group';
+  return (
+    <Card padding="md" component="section" aria-label={`Totals by ${label.toLowerCase()}, ${c.currency}`}>
+      <Title order={3} size="h5" mb="sm">
+        Totals by {label.toLowerCase()}
+      </Title>
+      <Table.ScrollContainer minWidth={640}>
+        <Table striped verticalSpacing="xs">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{label}</Table.Th>
+              <Table.Th ta="right">Transactions</Table.Th>
+              <Table.Th ta="right">Quantity</Table.Th>
+              <Table.Th ta="right">Total</Table.Th>
+              <Table.Th ta="right">Fulfilled</Table.Th>
+              <Table.Th ta="right">Pending</Table.Th>
+              <Table.Th ta="right">Failed</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {c.groups.map((g) => (
+              <Table.Tr key={g.key}>
+                <Table.Td>{groupName(g.key, groupBy)}</Table.Td>
+                <Table.Td ta="right" style={num}>
+                  {formatCount(g.transactions)}
+                </Table.Td>
+                <Table.Td ta="right" style={num}>
+                  {formatCount(g.quantity)}
+                </Table.Td>
+                <Table.Td ta="right" style={num}>
+                  {money(g.total)}
+                </Table.Td>
+                <Table.Td ta="right" style={num}>
+                  {money(g.fulfilled)}
+                </Table.Td>
+                <Table.Td ta="right" style={num}>
+                  {money(g.pending)}
+                </Table.Td>
+                <Table.Td ta="right" style={num}>
+                  {money(g.failed)}
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+          <Table.Tfoot>
+            <Table.Tr>
+              <Table.Th>{groupBy === 'tags' ? 'All lines' : 'All groups'}</Table.Th>
+              <Table.Th ta="right" style={num}>
+                {formatCount(c.transactions)}
+              </Table.Th>
+              <Table.Th ta="right" style={num}>
+                {formatCount(c.quantity)}
+              </Table.Th>
+              <Table.Th ta="right" style={num}>
+                {money(c.total)}
+              </Table.Th>
+              <Table.Th ta="right" style={num}>
+                {money(c.fulfilled)}
+              </Table.Th>
+              <Table.Th ta="right" style={num}>
+                {money(c.pending)}
+              </Table.Th>
+              <Table.Th ta="right" style={num}>
+                {money(c.failed)}
+              </Table.Th>
+            </Table.Tr>
+          </Table.Tfoot>
+        </Table>
+      </Table.ScrollContainer>
+      {groupBy === 'tags' && (
+        <Text size="xs" c="dimmed" mt="xs">
+          A line with several tags counts under each of them, so the rows can add up to more than the total.
+        </Text>
+      )}
+    </Card>
+  );
+}

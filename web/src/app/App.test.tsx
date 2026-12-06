@@ -46,8 +46,8 @@ describe('routing and access', () => {
   });
 
   it('shows a notice for sections that are not built yet', async () => {
-    renderApp(<App />, { route: '/reports', profile: makeProfile({ permissions: ['reports:read'] }) });
-    expect(await screen.findByText(/build phase 5/)).toBeInTheDocument();
+    renderApp(<App />, { route: '/activity', profile: makeProfile({ permissions: ['audit:read'] }) });
+    expect(await screen.findByText(/build phase 6/)).toBeInTheDocument();
   });
 
   it('keeps super admins out of tenant pages', async () => {
@@ -105,12 +105,12 @@ describe('sign out', () => {
   });
 
   it("does not send the next user to a page they can't open", async () => {
-    const manager = makeProfile({ permissions: ['org:read', 'reports:read'] });
+    const manager = makeProfile({ permissions: ['org:read', 'users:read'] });
     mockFetch({
       'POST /auth/logout': () => ({ status: 204 }),
       'POST /auth/login': () => ({ status: 200, body: cashier }),
     });
-    renderApp(<App />, { route: '/reports', profile: manager });
+    renderApp(<App />, { route: '/users', profile: manager });
     await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }));
     await userEvent.type(await screen.findByLabelText(/Email/), 'cass@example.com');

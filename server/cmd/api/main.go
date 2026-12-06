@@ -64,6 +64,7 @@ func run() error {
 
 	authSvc := services.NewAuthService(d, st, tokens, cfg.RefreshTTL, resolver)
 
+	reports := services.NewReportService(st)
 	handler := router.New(router.Deps{
 		Log:          log,
 		TrustProxy:   cfg.TrustProxy,
@@ -75,6 +76,8 @@ func run() error {
 		Items:        &handlers.Items{Svc: services.NewItemService(d, st)},
 		Transactions: &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
 		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
+		Reports:      &handlers.Reports{Svc: reports},
+		Dashboard:    &handlers.Dashboard{Svc: reports},
 	})
 
 	srv := &http.Server{

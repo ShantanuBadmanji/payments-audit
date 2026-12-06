@@ -47,6 +47,8 @@
   --color-primary-strong: #1f7a6f;
   --color-primary-stronger: #186359;
   --color-error-text: #c62828;
+  /* Text-safe green (5.1:1 on white) for "up is good" deltas; --color-success is for fills. */
+  --color-success-text: #2e7d32;
   --color-text-muted: #5f6368;
 }
 

@@ -30,8 +30,10 @@ Optional:
 
 ```sh
 make seed                            # org "Demo Café": owner/manager/cashier/auditor @demo.pams.local,
-                                     # plus sample items, customers and transactions
+                                     # sample items and customers, 4 sales today and a month of history
 make superadmin EMAIL=ops@example.com
+cd server && go run ./cmd/pamsctl seed-history -owner owner@demo.pams.local -days 29
+                                     # backfill settled sales into an existing org (e.g. seeded earlier)
 ```
 
 ## Tests
@@ -81,16 +83,43 @@ cookies. Logout and disabling a user take effect immediately.
 | DELETE | `/api/v1/items/{id}` | `items:delete`. Hard delete; transactions keep their own snapshot |
 
 | GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&order=&after=&limit=` | `transactions:read`. Newest first, or oldest first with `order=oldest` (the counter's pending queue). `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
+| GET | `/api/v1/transactions/count?start=&end=&status=&customerId=&deprecated=` | `transactions:read`. `{"count": n}` for the same filters as the list, across all pages |
 | POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}]}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency |
 | GET | `/api/v1/transactions/{id}` | `transactions:read` |
 | PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). Only PENDING lines can change or be removed; a stale `version` gets 409 with `details.currentVersion` |
 | PATCH | `/api/v1/transactions/{id}/fulfillment` | `transactions:fulfill`. `{lines: [{lineId, status, from?}]}` with `PENDING`/`FULFILLED`/`FAILED`; all or nothing. `from` is the status the client showed: if the line has changed since, 409 names who changed it. See the rules below |
 | POST | `/api/v1/transactions/{id}/deprecate` | `transactions:deprecate`. `{reason}`. Logical delete: hidden from lists and reports, never removed |
 | GET | `/api/v1/audit?entity=&entityId=&after=&limit=` | `audit:read`. Newest first, with a readable `summary` per change |
+| GET | `/api/v1/reports/daily?date=&groupBy=&format=` | `reports:read`. One day (default today in the org's timezone). `groupBy=group` (default) or `tags`; `format=json` (default) or `xlsx` |
+| GET | `/api/v1/reports/range?startDate=&endDate=&groupBy=&format=` | `reports:read`. Same for a range of up to 366 days, both dates inclusive |
+| GET | `/api/v1/dashboard/summary?range=7d\|30d&groupBy=` | `dashboard:read`. Totals per currency for the last 7 or 30 days (including today), the period before for comparison, a breakdown by group or tag, and `pendingOrders` |
+| GET | `/api/v1/dashboard/chart?range=7d\|30d` | `dashboard:read`. Sales per day, one series per currency, with zeros for days without sales |
 
 Every create, update, deprecate and delete writes an `audit_logs` entry (with
 before/after documents and the actor's name) in the same database transaction
 as the change. Another org's ids behave exactly like missing ones (404).
+
+Reports:
+
+- **Days and totals:** a day runs from midnight to midnight in the org's
+  timezone, so a DST day is 23 or 25 hours long. Deprecated transactions are
+  always left out.
+- **Status columns:** "Total" counts every line, whatever its status. The
+  Fulfilled, Pending and Failed columns split that total, so failed items stay
+  visible rather than silently disappearing.
+- **Currencies:** every figure belongs to one currency, and amounts in
+  different currencies are never added together. A range spanning a currency
+  change shows one block per currency, with the org's current currency first.
+- **Tags:** with `groupBy=tags`, a line counts under each of its tags (untagged
+  lines under "Untagged"), so the tag rows can add up to more than the total.
+- **Workbook layout:**
+  - The **Summary** sheet has one block per currency: a row per group, then an
+    overall row.
+  - With two or more groups (or tags), each gets its own sheet listing its line
+    items: time in the org's timezone, transaction, customer, item, quantity,
+    unit price, line total, currency, status, who set the status, and who
+    recorded the sale. Each sheet ends with a total row per currency.
+  - With fewer groups, those lines are listed on the Summary sheet instead.
 
 Fulfillment rules:
 
@@ -105,4 +134,8 @@ Fulfillment rules:
 
 The Counter shows a pending queue that refreshes every 15 s (polling, not change
 streams). It has one-tap fulfilled/failed buttons with Undo; the transaction
-drawer offers the same actions plus corrections.
+drawer offers the same actions plus corrections. The queue shows today's orders
+by default, or the last 7 days or every date; the choice is remembered on that
+device. When it leaves out older pending orders, it says how many there are,
+with a "Show all" link. The Transactions list, the dashboard's pending count and
+reports always cover every date.
