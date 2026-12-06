@@ -51,6 +51,9 @@ type LineInput struct {
 type TransactionInput struct {
 	CustomerID string      `json:"customerId" validate:"required,objectid"`
 	Lines      []LineInput `json:"lines" validate:"required,min=1,max=100,dive"`
+	// CreditAmount is customer credit (minor units) to pay part of the total
+	// with. Zero uses none. It can't exceed the total or the customer's balance.
+	CreditAmount int64 `json:"creditAmount" validate:"gte=0,lte=1000000000000000"`
 }
 
 func (in *TransactionInput) Normalize() {
@@ -124,6 +127,7 @@ type TransactionQuery struct {
 	Status     string
 	CustomerID string
 	Deprecated string
+	Shortfall  string // "open": only transactions with a shortfall awaiting a cashier
 	Order      string // "newest" (default) or "oldest"
 	After      string
 	Limit      int
@@ -206,6 +210,13 @@ func (s *TransactionService) storeQuery(ctx context.Context, orgID models.ID, q 
 		sq.Deprecated = q.Deprecated
 	default:
 		fields["deprecated"] = "must be one of: exclude, include, only"
+	}
+	switch q.Shortfall {
+	case "":
+	case "open":
+		sq.ShortfallOpen = true
+	default:
+		fields["shortfall"] = "must be: open"
 	}
 	if q.CustomerID != "" {
 		id, err := bson.ObjectIDFromHex(q.CustomerID)
@@ -310,10 +321,24 @@ func (s *TransactionService) Create(ctx context.Context, p *authz.Principal, in 
 		CreatedAt: now, CreatedBy: p.UserID, CreatedByName: p.Name,
 		UpdatedAt: now, UpdatedBy: p.UserID, UpdatedByName: p.Name,
 	}
+	if in.CreditAmount > total {
+		return nil, apperr.Invalid(map[string]string{"creditAmount": "can't be more than the total"})
+	}
+	t.CreditApplied = in.CreditAmount
 	summary := fmt.Sprintf("%s: %s (%s)", t.Customer.DisplayName, describeLines(lines), utils.FormatMinor(total, t.Currency))
+	if t.CreditApplied > 0 {
+		summary += fmt.Sprintf(", %s paid with credit", utils.FormatMinor(t.CreditApplied, t.Currency))
+	}
 	err = s.db.WithTxn(ctx, func(ctx context.Context) error {
 		if err := s.st.Transactions.Insert(ctx, t); err != nil {
 			return err
+		}
+		if t.CreditApplied > 0 {
+			e := newCreditEntry(p, t.Customer.ID, models.CreditApplied, -t.CreditApplied, "", now)
+			e.TxnID = t.ID
+			if err := s.postCredit(ctx, p.OrgID, e, "creditAmount"); err != nil {
+				return err
+			}
 		}
 		return s.st.Audit.Insert(ctx, s.auditEntry(p, models.AuditCreate, models.EntityTransaction, t.ID, summary, nil, t, now))
 	})
@@ -380,6 +405,9 @@ func (s *TransactionService) Update(ctx context.Context, p *authz.Principal, id 
 		next := *cur
 		var changes []string
 		if newCustomer != nil && newCustomer.ID != cur.Customer.ID {
+			if hasCredit(cur) {
+				return apperr.Conflict("can't change the customer: credit on this order belongs to " + cur.Customer.DisplayName)
+			}
 			next.Customer = *newCustomer
 			changes = append(changes, fmt.Sprintf("customer %s → %s", cur.Customer.DisplayName, newCustomer.DisplayName))
 		}
@@ -425,8 +453,10 @@ func (s *TransactionService) Update(ctx context.Context, p *authz.Principal, id 
 	return out, nil
 }
 
-// applyLineEdits turns the desired line list into new line items, enforcing
-// that only PENDING lines change or disappear. It returns human-readable
+// applyLineEdits turns the desired line list into new line items. An order
+// can only grow: lines can be added and quantities raised on PENDING lines,
+// but nothing shrinks or disappears, because the customer already paid for
+// it. What can't be delivered is closed as short and becomes credit. It returns human-readable
 // change descriptions for the audit log (none means no line changed).
 func applyLineEdits(cur *models.Transaction, edits []LineEdit, items map[models.ID]*models.Item, orgCurrency string, p *authz.Principal, now time.Time) ([]models.LineItem, []string, error) {
 	existing := make(map[models.ID]models.LineItem, len(cur.LineItems))
@@ -472,6 +502,12 @@ func applyLineEdits(cur *models.Transaction, edits []LineEdit, items map[models.
 		if len(lines) < len(cur.LineItems) && cur.LineItems[len(lines)].LineID != lid {
 			reorder = true
 		}
+		if e.Quantity < old.Quantity {
+			fields[key+".quantity"] = fmt.Sprintf("can't reduce %s: the order was paid in full. Close the undelivered part as short; it becomes customer credit", old.Name)
+			conflict = true
+			lines = append(lines, old)
+			continue
+		}
 		if e.Quantity != old.Quantity {
 			if old.FulfillmentStatus != models.LinePending {
 				fields[key+".quantity"] = fmt.Sprintf("can't change: %s is %s", old.Name, old.FulfillmentStatus)
@@ -488,12 +524,8 @@ func applyLineEdits(cur *models.Transaction, edits []LineEdit, items map[models.
 		if kept[l.LineID] {
 			continue
 		}
-		if l.FulfillmentStatus != models.LinePending {
-			fields["lines"] = fmt.Sprintf("can't remove %s: it is %s", l.Name, l.FulfillmentStatus)
-			conflict = true
-			continue
-		}
-		changes = append(changes, fmt.Sprintf("removed %s ×%d", l.Name, l.Quantity))
+		fields["lines"] = fmt.Sprintf("can't remove %s: the order was paid in full. Close it as short instead; it becomes customer credit", l.Name)
+		conflict = true
 	}
 	if len(fields) > 0 {
 		e := apperr.Invalid(fields)
@@ -523,6 +555,9 @@ func (s *TransactionService) Deprecate(ctx context.Context, p *authz.Principal, 
 			return apperr.Conflict("this transaction is already deprecated")
 		}
 		now := s.now().UTC()
+		if err := s.reverseCredit(ctx, p, cur, now); err != nil {
+			return err
+		}
 		next := *cur
 		next.Deprecated, next.DeprecatedReason, next.DeprecatedAt, next.DeprecatedBy = true, in.Reason, &now, p.UserID
 		next.Version++
@@ -574,7 +609,7 @@ func (s *TransactionService) SetFulfillment(ctx context.Context, p *authz.Princi
 				return apperr.Conflict("deprecated transactions can't be changed")
 			}
 			now := s.now().UTC()
-			next, corrections, err := applyFulfillment(cur, in.Lines, p, now)
+			next, corrections, credits, err := applyFulfillment(cur, in.Lines, p, now)
 			if err != nil {
 				return err
 			}
@@ -584,6 +619,15 @@ func (s *TransactionService) SetFulfillment(ctx context.Context, p *authz.Princi
 			}
 			if err := s.st.Transactions.Replace(ctx, p.OrgID, next, cur.Version); err != nil {
 				return err
+			}
+			for _, e := range credits {
+				if err := s.postCredit(ctx, p.OrgID, e, ""); err != nil {
+					return err
+				}
+				summary := fmt.Sprintf("closed as short: %s, %s credited to %s", lineLabel(next, e.LineID), utils.FormatMinor(e.Amount, next.Currency), next.Customer.DisplayName)
+				if err := s.st.Audit.Insert(ctx, s.auditEntry(p, models.AuditShortApprove, models.EntityTransaction, id, summary, cur, next, now)); err != nil {
+					return err
+				}
 			}
 			if len(corrections) > 0 {
 				summary := "fulfillment corrected: " + strings.Join(corrections, "; ")
@@ -609,7 +653,7 @@ func (s *TransactionService) SetFulfillment(ctx context.Context, p *authz.Princi
 
 // applyFulfillment returns the transaction with the requested statuses, or
 // nil if nothing changes, plus audit descriptions of the corrections.
-func applyFulfillment(cur *models.Transaction, edits []LineStatusInput, p *authz.Principal, now time.Time) (*models.Transaction, []string, error) {
+func applyFulfillment(cur *models.Transaction, edits []LineStatusInput, p *authz.Principal, now time.Time) (*models.Transaction, []string, []*models.CreditEntry, error) {
 	pos := make(map[models.ID]int, len(cur.LineItems))
 	for i, l := range cur.LineItems {
 		pos[l.LineID] = i
@@ -618,7 +662,9 @@ func applyFulfillment(cur *models.Transaction, edits []LineStatusInput, p *authz
 	next.LineItems = slices.Clone(cur.LineItems)
 	seen := map[models.ID]bool{}
 	invalid, stale, denied := map[string]string{}, map[string]string{}, map[string]string{}
+	settled, needSettle := map[string]string{}, map[string]string{}
 	var corrections []string
+	var credits []*models.CreditEntry
 	changed := false
 
 	for i, e := range edits {
@@ -642,6 +688,14 @@ func applyFulfillment(cur *models.Transaction, edits []LineStatusInput, p *authz
 		if e.Status == l.FulfillmentStatus {
 			continue
 		}
+		if l.ShortQty > 0 {
+			settled[key+".status"] = fmt.Sprintf("%s was closed as short and credited to the customer; adjust their credit instead", l.Name)
+			continue
+		}
+		if e.Status == models.LineFailed && !p.Can(authz.TransactionsSettle) {
+			needSettle[key+".status"] = fmt.Sprintf("failed items become customer credit; ask a cashier to close %s as short", l.Name)
+			continue
+		}
 		if l.FulfillmentStatus != models.LinePending {
 			ownRecent := isOwnRecentStep(p, l, now)
 			if !ownRecent && !p.Can(authz.TransactionsEdit) {
@@ -652,28 +706,47 @@ func applyFulfillment(cur *models.Transaction, edits []LineStatusInput, p *authz
 				corrections = append(corrections, fmt.Sprintf("%s %s → %s", l.Name, l.FulfillmentStatus, e.Status))
 			}
 		}
-		l.FulfillmentStatus = e.Status
+		switch e.Status {
+		case models.LineFulfilled:
+			l.FulfillmentStatus, l.DeliveredQty = models.LineFulfilled, l.Quantity
+			l.Shortfall, l.ShortfallNote = nil, ""
+		case models.LineFailed:
+			l.DeliveredQty = 0 // failing a line that was marked fulfilled takes that back
+			if c := settleLine(&next, l, p, now, "marked not delivered at billing"); c != nil {
+				credits = append(credits, c)
+			}
+		default: // back to PENDING
+			l.FulfillmentStatus, l.DeliveredQty = e.Status, 0
+		}
 		l.UpdatedAt, l.UpdatedBy, l.UpdatedByName = now, p.UserID, p.Name
 		changed = true
 	}
 
 	switch {
 	case len(invalid) > 0:
-		return nil, nil, apperr.Invalid(invalid)
+		return nil, nil, nil, apperr.Invalid(invalid)
 	case len(stale) > 0:
 		e := apperr.Conflict("some items were updated by someone else; check them and try again")
 		e.Fields = stale
-		return nil, nil, e
+		return nil, nil, nil, e
+	case len(settled) > 0:
+		e := apperr.Conflict("some items were already closed as short")
+		e.Fields = settled
+		return nil, nil, nil, e
+	case len(needSettle) > 0:
+		e := apperr.Forbidden("failed items become customer credit, which needs the transactions:settle permission")
+		e.Fields = needSettle
+		return nil, nil, nil, e
 	case len(denied) > 0:
 		e := apperr.Forbidden(fmt.Sprintf("only your own changes can be undone, within %d minutes", int(UndoWindow.Minutes())))
 		e.Fields = denied
-		return nil, nil, e
+		return nil, nil, nil, e
 	case !changed:
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	next.Version++
 	next.UpdatedAt, next.UpdatedBy, next.UpdatedByName = now, p.UserID, p.Name
-	return &next, corrections, nil
+	return &next, corrections, credits, nil
 }
 
 // isOwnRecentStep reports whether p set l's current status within UndoWindow.

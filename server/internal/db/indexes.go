@@ -64,6 +64,10 @@ func indexSpecs() map[string][]mongo.IndexModel {
 			// Also walked in reverse for the oldest-first pending queue.
 			idx("org_line_status_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "lineItems.fulfillmentStatus", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
 		},
+		CollCreditEntries: {
+			idx("org_customer_created_id", bson.D{{Key: "orgId", Value: 1}, {Key: "customerId", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
+			idx("org_txn", bson.D{{Key: "orgId", Value: 1}, {Key: "txnId", Value: 1}}),
+		},
 		CollAuditLogs: {
 			idx("org_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
 			idx("org_entity_at_id", bson.D{{Key: "orgId", Value: 1}, {Key: "entity", Value: 1}, {Key: "entityId", Value: 1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}),

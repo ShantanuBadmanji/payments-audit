@@ -125,11 +125,11 @@ export function PendingLineActions({
           <IconCheck size={20} color="var(--color-primary-strong)" />
         </ActionIcon>
       </Tooltip>
-      <Tooltip label="Failed (out of stock, no-show…)" openDelay={400}>
+      <Tooltip label="Can't deliver (the customer is credited)" openDelay={400}>
         <ActionIcon
           size={36}
           variant="default"
-          aria-label={`Mark ${line.name} failed${suffix}`}
+          aria-label={`Can't deliver ${line.name}${suffix}`}
           disabled={busy}
           onClick={() => onSet('FAILED')}
         >
@@ -145,12 +145,17 @@ export function CorrectionMenu({
   line,
   busy,
   onSet,
+  allowFailed = true,
 }: {
   line: LineItem;
   busy: boolean;
   onSet: (status: FulfillmentStatus) => void;
+  /** Failing a line credits the customer, which needs transactions:settle. */
+  allowFailed?: boolean;
 }) {
-  const options = (['PENDING', 'FULFILLED', 'FAILED'] as const).filter((s) => s !== line.fulfillmentStatus);
+  const options = (['PENDING', 'FULFILLED', 'FAILED'] as const).filter(
+    (s) => s !== line.fulfillmentStatus && (allowFailed || s !== 'FAILED'),
+  );
   return (
     <Menu position="bottom-end" withinPortal>
       <Menu.Target>

@@ -52,6 +52,25 @@ func reportMatch(orgID models.ID, from, to time.Time) bson.D {
 	}
 }
 
+// Quantities of a line by outcome, as aggregation expressions. A line may
+// be partly delivered: FULFILLED lines delivered everything except what was
+// closed as short, FAILED lines delivered nothing, and PENDING lines have
+// delivered what deliveredQty says (older lines have neither field).
+var (
+	lineQty    = "$lineItems.quantity"
+	lineShort  = bson.D{{Key: "$ifNull", Value: bson.A{"$lineItems.shortQty", 0}}}
+	lineDeliv  = bson.D{{Key: "$ifNull", Value: bson.A{"$lineItems.deliveredQty", 0}}}
+	isStatus   = func(st string) bson.D { return bson.D{{Key: "$eq", Value: bson.A{"$lineItems.fulfillmentStatus", st}}} }
+	cond       = func(c, then, els any) bson.D { return bson.D{{Key: "$cond", Value: bson.A{c, then, els}}} }
+	delivered  = cond(isStatus(models.LineFulfilled), bson.D{{Key: "$subtract", Value: bson.A{lineQty, lineShort}}}, cond(isStatus(models.LineFailed), 0, lineDeliv))
+	shortQty   = cond(isStatus(models.LineFulfilled), lineShort, cond(isStatus(models.LineFailed), lineQty, 0))
+	pendingQty = cond(isStatus(models.LinePending), bson.D{{Key: "$subtract", Value: bson.A{lineQty, lineDeliv}}}, 0)
+)
+
+func amountOf(qty any) bson.D {
+	return bson.D{{Key: "$multiply", Value: bson.A{"$lineItems.price", qty}}}
+}
+
 // Summarize aggregates sales in one pass: totals per currency, rows per
 // group key and, if q.Timezone is set, rows per day.
 func (s *TransactionStore) Summarize(ctx context.Context, orgID models.ID, q SummaryQuery) (*SummaryResult, error) {
@@ -67,11 +86,6 @@ func (s *TransactionStore) Summarize(ctx context.Context, orgID models.ID, q Sum
 			bson.A{""},
 		}}}
 	}
-	amountIf := func(status string) bson.D {
-		return bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{
-			bson.D{{Key: "$eq", Value: bson.A{"$status", status}}}, "$amount", 0,
-		}}}}}
-	}
 	// Two-stage grouping: first per transaction (so a transaction is counted
 	// once however many of its lines match), then per currency/key/day.
 	perTxn := func(id bson.D) bson.D {
@@ -79,9 +93,9 @@ func (s *TransactionStore) Summarize(ctx context.Context, orgID models.ID, q Sum
 			{Key: "_id", Value: append(id, bson.E{Key: "t", Value: "$txn"})},
 			{Key: "quantity", Value: bson.D{{Key: "$sum", Value: "$qty"}}},
 			{Key: "total", Value: bson.D{{Key: "$sum", Value: "$amount"}}},
-			{Key: "fulfilled", Value: amountIf(models.LineFulfilled)},
-			{Key: "pending", Value: amountIf(models.LinePending)},
-			{Key: "failed", Value: amountIf(models.LineFailed)},
+			{Key: "fulfilled", Value: bson.D{{Key: "$sum", Value: "$fulfilled"}}},
+			{Key: "pending", Value: bson.D{{Key: "$sum", Value: "$pending"}}},
+			{Key: "failed", Value: bson.D{{Key: "$sum", Value: "$failed"}}},
 		}}}
 	}
 	rollUp := func(id any, out ...bson.E) []bson.D {
@@ -130,9 +144,11 @@ func (s *TransactionStore) Summarize(ctx context.Context, orgID models.ID, q Sum
 			{Key: "txn", Value: "$_id"},
 			{Key: "currency", Value: 1},
 			{Key: "createdAt", Value: 1},
-			{Key: "status", Value: "$lineItems.fulfillmentStatus"},
 			{Key: "qty", Value: "$lineItems.quantity"},
 			{Key: "amount", Value: bson.D{{Key: "$multiply", Value: bson.A{"$lineItems.price", "$lineItems.quantity"}}}},
+			{Key: "fulfilled", Value: amountOf(delivered)},
+			{Key: "pending", Value: amountOf(pendingQty)},
+			{Key: "failed", Value: amountOf(shortQty)},
 			{Key: "keys", Value: keys},
 		}}},
 		{{Key: "$facet", Value: facets}},

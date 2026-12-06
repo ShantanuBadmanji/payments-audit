@@ -81,8 +81,9 @@ func TestFulfillmentIntegration(t *testing.T) {
 	// Past the undo window, the cashier can't either.
 	e.backdateLine(txn, espL, services.UndoWindow+time.Minute)
 	set(403, cashier, `{"lines":[{"lineId":%q,"status":"PENDING"}]}`, espL)
-	if got := auditSummaries(); len(got) != 1 || !strings.HasPrefix(got[0], "create: ") {
-		t.Fatalf("routine steps must not be audited: %q", got)
+	// Failing a line moves money (it becomes credit), so that one is audited.
+	if got := auditSummaries(); len(got) != 2 || !strings.HasPrefix(got[0], "short-approve: closed as short: ") || !strings.HasPrefix(got[1], "create: ") {
+		t.Fatalf("only the failed line is audited, besides the sale: %q", got)
 	}
 
 	// A screen showing an old status is refused, naming who changed it.
@@ -95,7 +96,9 @@ func TestFulfillmentIntegration(t *testing.T) {
 	if statuses(r) != "FAILED,FAILED,FULFILLED" {
 		t.Fatalf("manager correction: %v", r.body)
 	}
-	if got := auditSummaries(); len(got) != 2 || got[0] != "update: fulfillment corrected: Espresso FULFILLED → FAILED" {
+	// The correction and the credit it issued are both audited.
+	if got := auditSummaries(); len(got) != 4 || got[0] != "update: fulfillment corrected: Espresso FULFILLED → FAILED" ||
+		!strings.HasPrefix(got[1], "short-approve: closed as short: Espresso") {
 		t.Fatalf("audit: %q", got)
 	}
 

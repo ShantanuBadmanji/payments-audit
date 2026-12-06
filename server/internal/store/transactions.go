@@ -82,13 +82,15 @@ const (
 )
 
 type TxnQuery struct {
-	From, To    time.Time // createdAt in [From, To); zero means unbounded
-	Status      string    // only transactions with a line in this status
-	CustomerID  models.ID // zero means any customer
-	Deprecated  string    // DeprecatedExclude (default), DeprecatedInclude or DeprecatedOnly
-	OldestFirst bool      // default is newest first; After follows the chosen order
-	After       *TimeCursor
-	Limit       int
+	From, To   time.Time // createdAt in [From, To); zero means unbounded
+	Status     string    // only transactions with a line in this status
+	CustomerID models.ID // zero means any customer
+	Deprecated string    // DeprecatedExclude (default), DeprecatedInclude or DeprecatedOnly
+	// ShortfallOpen keeps only transactions with a shortfall request awaiting a cashier.
+	ShortfallOpen bool
+	OldestFirst   bool // default is newest first; After follows the chosen order
+	After         *TimeCursor
+	Limit         int
 }
 
 func (s *TransactionStore) Insert(ctx context.Context, t *models.Transaction) error {
@@ -147,6 +149,9 @@ func txnFilter(orgID models.ID, q TxnQuery) bson.D {
 	}
 	if q.Status != "" {
 		f = append(f, bson.E{Key: "lineItems.fulfillmentStatus", Value: q.Status})
+	}
+	if q.ShortfallOpen {
+		f = append(f, bson.E{Key: "lineItems.shortfall.requestedAt", Value: bson.D{{Key: "$exists", Value: true}}})
 	}
 	if !q.CustomerID.IsZero() {
 		f = append(f, bson.E{Key: "customer._id", Value: q.CustomerID})

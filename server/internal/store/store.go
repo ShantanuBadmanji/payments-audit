@@ -42,6 +42,7 @@ type Store struct {
 	Items        *ItemStore
 	Transactions *TransactionStore
 	Audit        *AuditStore
+	Credit       *CreditStore
 }
 
 func New(d *db.DB) *Store {
@@ -54,6 +55,7 @@ func New(d *db.DB) *Store {
 		Items:        &ItemStore{c: d.Coll(db.CollItems)},
 		Transactions: &TransactionStore{c: d.Coll(db.CollTransactions)},
 		Audit:        &AuditStore{c: d.Coll(db.CollAuditLogs)},
+		Credit:       &CreditStore{c: d.Coll(db.CollCreditEntries), customers: d.Coll(db.CollCustomers)},
 	}
 }
 

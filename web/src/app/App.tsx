@@ -17,6 +17,7 @@ const PAGES: Record<string, LazyExoticComponent<ComponentType>> = {
   '/customers': lazy(() => import('../pages/customers/CustomersPage')),
   '/items': lazy(() => import('../pages/items/ItemsPage')),
   '/dashboard': lazy(() => import('../pages/dashboard/DashboardPage')),
+  '/serving': lazy(() => import('../pages/serving/ServingPage')),
   '/reports': lazy(() => import('../pages/reports/ReportsPage')),
   '/activity': lazy(() => import('../pages/activity/ActivityPage')),
   '/users': lazy(() => import('../pages/users/UsersPage')),

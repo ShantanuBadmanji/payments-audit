@@ -10,12 +10,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/joho/godotenv"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/term"
 
 	"pams/internal/auth"
@@ -32,6 +34,7 @@ const usage = `pamsctl <command> [flags]
 Commands:
   ensure-indexes                      create collections and indexes
   create-superadmin -email E -name N  create a platform super admin
+  sync-roles                          bring every org's system roles up to date (permissions, descriptions, new presets)
   seed-demo                           create a demo org with one user per system role
   seed-history -owner EMAIL [-days N] backfill N days (default 29) of settled sales into an org
   purge-test-dbs                      empty leftover pams_test_* / pams_e2e_* databases
@@ -55,6 +58,8 @@ func main() {
 		err = withDB(ctx, func(*db.DB) error { fmt.Println("collections and indexes are up to date"); return nil })
 	case "create-superadmin":
 		err = createSuperAdmin(ctx, os.Args[2:])
+	case "sync-roles":
+		err = withDB(ctx, func(d *db.DB) error { return syncRoles(ctx, d) })
 	case "seed-demo":
 		err = seedDemo(ctx, os.Args[2:])
 	case "seed-history":
@@ -276,4 +281,53 @@ func readPassword() (string, error) {
 		return "", errors.New("no password given (set PAMS_PASSWORD or pipe it on stdin)")
 	}
 	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// syncRoles makes each org's system roles match the current presets: roles
+// get the current permissions and descriptions, and presets added since the
+// org signed up are created. Custom roles are never touched. Safe to run again.
+func syncRoles(ctx context.Context, d *db.DB) error {
+	st := store.New(d)
+	cur, err := d.Coll(db.CollOrgs).Find(ctx, bson.D{}, options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return err
+	}
+	var orgs []struct {
+		ID models.ID `bson:"_id"`
+	}
+	if err := cur.All(ctx, &orgs); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	var updated, created, skipped int
+	for _, o := range orgs {
+		for _, p := range authz.SystemPresets() {
+			want := make([]string, len(p.Permissions))
+			for i, perm := range p.Permissions {
+				want[i] = string(perm)
+			}
+			r, err := st.Roles.ByNameFold(ctx, o.ID, p.Name)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				err = st.Roles.Insert(ctx, &models.Role{
+					ID: bson.NewObjectID(), OrgID: o.ID, Name: p.Name, Description: p.Description,
+					Permissions: want, System: true, CreatedAt: now, UpdatedAt: now,
+				})
+				created++
+			case err != nil:
+			case !r.System:
+				fmt.Printf("org %s: custom role %q has a preset's name; left alone\n", o.ID.Hex(), r.Name)
+				skipped++
+			case !slices.Equal(r.Permissions, want) || r.Description != p.Description:
+				r.Permissions, r.Description, r.UpdatedAt = want, p.Description, now
+				err = st.Roles.Replace(ctx, o.ID, r)
+				updated++
+			}
+			if err != nil {
+				return fmt.Errorf("org %s, role %s: %w", o.ID.Hex(), p.Name, err)
+			}
+		}
+	}
+	fmt.Printf("%d org(s): %d role(s) updated, %d created, %d skipped\n", len(orgs), updated, created, skipped)
+	return nil
 }

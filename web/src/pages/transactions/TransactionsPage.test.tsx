@@ -114,10 +114,44 @@ describe('TransactionsPage', () => {
     renderApp(<TransactionsPage />, { profile: manager });
     const drawer = await openDrawer();
     await userEvent.click(within(drawer).getByRole('button', { name: 'Edit' }));
-    await userEvent.click(within(drawer).getByRole('button', { name: 'Remove Espresso' }));
     await userEvent.click(within(drawer).getByRole('button', { name: 'Save changes' }));
     expect(await within(drawer).findByRole('alert')).toHaveTextContent('Someone else changed this transaction');
     expect(within(drawer).getByRole('button', { name: 'Reload the latest version' })).toBeInTheDocument();
+  });
+
+  it('only lets a paid order grow when editing', async () => {
+    mockTxns();
+    renderApp(<TransactionsPage />, { profile: manager });
+    const drawer = await openDrawer();
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Edit' }));
+    // Saved lines can't be removed or reduced; the page says why.
+    expect(within(drawer).queryByRole('button', { name: 'Remove Espresso' })).not.toBeInTheDocument();
+    expect(within(drawer).getByText(/quantities can only go up/)).toBeInTheDocument();
+    await userEvent.click(within(drawer).getByRole('combobox', { name: 'Quantity of Espresso' }));
+    expect(screen.queryByRole('option', { name: '1' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: '3' })).toBeInTheDocument();
+  });
+
+  it('shows delivery progress, short items and what was paid with credit', async () => {
+    const credited = makeTransaction({
+      creditApplied: 500,
+      lineItems: [
+        makeLine({ lineId: 'l1', name: 'Coffee', price: 500, quantity: 5, fulfillmentStatus: 'FULFILLED', deliveredQty: 2, shortQty: 3 }),
+        makeLine({ lineId: 'l2', name: 'Tea', price: 800, quantity: 4, deliveredQty: 1 }),
+      ],
+    });
+    mockFetch({
+      'GET /transactions': () => ({ status: 200, body: page([credited]) }),
+      'GET /transactions/t1': () => ({ status: 200, body: credited }),
+    });
+    renderApp(<TransactionsPage />, { profile: cashier });
+    const drawer = await openDrawer();
+    expect(within(drawer).getByText('2 of 5 delivered, 3 closed as short')).toBeInTheDocument();
+    expect(within(drawer).getByText('1 of 4 delivered')).toBeInTheDocument();
+    // The sale total is what was sold; the credit used and what was paid follow it.
+    expect(within(drawer).getByText('Paid with credit')).toBeInTheDocument();
+    expect(within(drawer).getByText('−$5.00')).toBeInTheDocument();
+    expect(within(drawer).getByText('$57.00')).toBeInTheDocument();
   });
 
   it('deprecates only with a reason', async () => {

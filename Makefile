@@ -1,4 +1,4 @@
-.PHONY: api test test-integration vet indexes seed superadmin purge-test-dbs web web-test web-check web-build check
+.PHONY: api test test-integration vet indexes sync-roles seed superadmin purge-test-dbs web web-test web-check web-build check
 
 # Run npm with the project's Node version (.nvmrc) when nvm is installed.
 NPM := bash -c 'export NVM_DIR="$$HOME/.nvm"; [ -s "$$NVM_DIR/nvm.sh" ] && . "$$NVM_DIR/nvm.sh" >/dev/null && nvm use >/dev/null; cd web && npm "$$@"' npm
@@ -19,6 +19,9 @@ vet:
 
 indexes: ## create collections and indexes
 	cd server && go run ./cmd/pamsctl ensure-indexes
+
+sync-roles: ## give existing orgs new system roles and permissions (safe to rerun)
+	cd server && go run ./cmd/pamsctl sync-roles
 
 seed: ## create the demo org and users (prompts for a password)
 	cd server && go run ./cmd/pamsctl seed-demo

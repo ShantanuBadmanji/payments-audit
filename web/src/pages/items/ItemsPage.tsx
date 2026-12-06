@@ -164,7 +164,7 @@ function DeleteItemModal({ item, onClose }: { item: Item; onClose: () => void })
     <Modal opened onClose={onClose} title="Delete item?">
       <Stack>
         <Text>
-          Delete <strong>{item.name}</strong>? It will no longer be offered at the counter. Past transactions keep their
+          Delete <strong>{item.name}</strong>? It will no longer be offered for sale. Past transactions keep their
           own copy of the item, so history and reports don't change.
         </Text>
         {del.isError && (

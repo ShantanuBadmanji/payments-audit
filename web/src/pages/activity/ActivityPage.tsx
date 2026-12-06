@@ -22,6 +22,10 @@ const ACTION_TONES: Partial<Record<string, Tone>> = {
   suspend: 'negative',
   'transfer-ownership': 'warning',
   'password-reset': 'warning',
+  'short-request': 'warning',
+  'short-approve': 'warning',
+  'short-reject': 'neutral',
+  'credit-adjust': 'warning',
 };
 
 export default function ActivityPage() {

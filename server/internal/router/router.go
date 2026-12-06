@@ -32,6 +32,8 @@ type Deps struct {
 	Customers    *handlers.Customers
 	Items        *handlers.Items
 	Transactions *handlers.Transactions
+	Serving      *handlers.Serving
+	Credit       *handlers.Credit
 	Audit        *handlers.Audit
 	Reports      *handlers.Reports
 	Dashboard    *handlers.Dashboard
@@ -115,6 +117,8 @@ func New(d Deps) http.Handler {
 					r.With(custCreate).Post("/", d.Customers.Create)
 					r.With(custRead).Get("/{id}", d.Customers.Get)
 					r.With(custUpdate).Patch("/{id}", d.Customers.Update)
+					r.With(custRead).Get("/{id}/credit", d.Credit.Get)
+					r.With(authz.Require(authz.CustomersCredit)).Post("/{id}/credit", d.Credit.Adjust)
 				})
 				itemsRead, itemsWrite, itemsDelete := authz.Require(authz.ItemsRead), authz.Require(authz.ItemsWrite), authz.Require(authz.ItemsDelete)
 				r.Route("/items", func(r chi.Router) {
@@ -134,6 +138,13 @@ func New(d Deps) http.Handler {
 					r.With(authz.Require(authz.TransactionsEdit)).Patch("/{id}", d.Transactions.Update)
 					r.With(authz.Require(authz.TransactionsFulfill)).Patch("/{id}/fulfillment", d.Transactions.SetFulfillment)
 					r.With(authz.Require(authz.TransactionsDeprecate)).Post("/{id}/deprecate", d.Transactions.Deprecate)
+					// Delivery: the person serving records what was handed over and
+					// asks for the rest to be closed as short; a cashier settles.
+					serve, settle := authz.Require(authz.TransactionsServe), authz.Require(authz.TransactionsSettle)
+					r.With(serve).Post("/{id}/lines/{lineId}/deliver", d.Serving.Deliver)
+					r.With(serve).Post("/{id}/lines/{lineId}/short", d.Serving.RequestShort)
+					r.With(serve).Delete("/{id}/lines/{lineId}/short", d.Serving.WithdrawShort)
+					r.With(settle).Post("/{id}/lines/{lineId}/settle", d.Serving.Settle)
 				})
 				r.With(authz.Require(authz.AuditRead)).Get("/audit", d.Audit.List)
 				r.Route("/reports", func(r chi.Router) {

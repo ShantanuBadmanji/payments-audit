@@ -140,7 +140,7 @@ describe('PendingPanel', () => {
     });
     renderApp(<CounterPage />, { profile: cashier });
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark Muffin failed for Bob Jones' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark Muffin fulfilled for Bob Jones' }));
     expect(await screen.findByText('Muffin is now FAILED (by Otto)')).toBeInTheDocument();
   });
 

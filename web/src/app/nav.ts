@@ -6,6 +6,7 @@ import {
   IconPackage,
   IconReceipt,
   IconReportAnalytics,
+  IconTruckDelivery,
   IconSettings,
   IconShieldLock,
   IconUserCog,
@@ -27,7 +28,8 @@ export interface NavItem {
 // Single source for the sidebar and the route table, so a link is shown
 // exactly when its page would let the user in.
 export const NAV_ITEMS: NavItem[] = [
-  { path: '/counter', label: 'Counter', icon: IconCashRegister, perm: 'transactions:create' },
+  { path: '/counter', label: 'Billing', icon: IconCashRegister, perm: 'transactions:create' },
+  { path: '/serving', label: 'Serving', icon: IconTruckDelivery, perm: 'transactions:serve' },
   { path: '/transactions', label: 'Transactions', icon: IconReceipt, perm: 'transactions:read' },
   { path: '/customers', label: 'Customers', icon: IconUsers, perm: 'customers:read' },
   { path: '/items', label: 'Items', icon: IconPackage, perm: 'items:read' },

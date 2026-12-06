@@ -9,12 +9,15 @@ export type Permission =
   | 'customers:read'
   | 'customers:create'
   | 'customers:update'
+  | 'customers:credit'
   | 'items:read'
   | 'items:write'
   | 'items:delete'
   | 'transactions:read'
   | 'transactions:create'
   | 'transactions:fulfill'
+  | 'transactions:serve'
+  | 'transactions:settle'
   | 'transactions:edit'
   | 'transactions:deprecate'
   | 'reports:read'
@@ -67,6 +70,8 @@ export interface Customer {
   slug: string;
   associations: CustomerRef[];
   tags: string[];
+  /** Money the shop owes the customer, in the org currency's minor unit. */
+  creditBalance: number;
   createdAt: string;
   createdBy: string;
   updatedAt: string;
@@ -118,9 +123,54 @@ export interface LineItem {
   tags: string[];
   quantity: number;
   fulfillmentStatus: FulfillmentStatus;
+  /** Handed over so far (FULFILLED lines from before partial delivery have 0: use `delivered`). */
+  deliveredQty: number;
+  /** Undelivered quantity that was closed as short and credited to the customer. */
+  shortQty: number;
+  /** An open request to close the rest as short, waiting for a cashier. */
+  shortfall?: Shortfall;
+  /** Why a cashier rejected the last request. */
+  shortfallNote?: string;
   updatedAt: string;
   updatedBy: string;
   updatedByName: string;
+}
+
+export interface Shortfall {
+  qty: number;
+  reason: string;
+  requestedAt: string;
+  requestedBy: string;
+  requestedByName: string;
+}
+
+/** Quantity handed over, however the line was recorded. */
+export function delivered(l: LineItem): number {
+  if (l.fulfillmentStatus === 'FULFILLED') return l.quantity - l.shortQty;
+  if (l.fulfillmentStatus === 'FAILED') return 0;
+  return l.deliveredQty;
+}
+
+/** Quantity still to hand over on a pending line. */
+export function remaining(l: LineItem): number {
+  return l.fulfillmentStatus === 'PENDING' ? l.quantity - l.deliveredQty : 0;
+}
+
+export type CreditKind = 'shortfall' | 'applied' | 'reversal' | 'adjust';
+
+export interface CreditEntry {
+  id: string;
+  customerId: string;
+  kind: CreditKind;
+  /** Signed, minor units: positive adds credit. */
+  amount: number;
+  /** The customer's balance after this entry. */
+  balance: number;
+  txnId?: string;
+  lineId?: string;
+  reason?: string;
+  createdAt: string;
+  createdByName: string;
 }
 
 export interface Transaction {
@@ -129,7 +179,10 @@ export interface Transaction {
   customer: CustomerRef;
   lineItems: LineItem[];
   currency: string;
+  /** What was sold. Never changes after the sale. */
   total: number;
+  /** Customer credit used to pay part of the total; they paid total - creditApplied. */
+  creditApplied: number;
   deprecated: boolean;
   deprecatedReason?: string;
   deprecatedAt?: string;
@@ -155,7 +208,11 @@ export type AuditAction =
   | 'password-change'
   | 'transfer-ownership'
   | 'suspend'
-  | 'reactivate';
+  | 'reactivate'
+  | 'short-request'
+  | 'short-approve'
+  | 'short-reject'
+  | 'credit-adjust';
 
 export type AuditEntity = 'customer' | 'item' | 'transaction' | 'user' | 'role' | 'org';
 

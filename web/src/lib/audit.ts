@@ -13,6 +13,10 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
   'transfer-ownership': 'Ownership transferred',
   suspend: 'Suspended',
   reactivate: 'Reactivated',
+  'short-request': 'Short requested',
+  'short-approve': 'Closed as short',
+  'short-reject': 'Short rejected',
+  'credit-adjust': 'Credit adjusted',
 };
 
 export const ENTITY_LABELS: Record<AuditEntity, string> = {
@@ -35,6 +39,10 @@ const FIELD_LABELS: Record<string, string> = {
   fulfillmentStatus: 'Status',
   deprecatedReason: 'Reason',
   roleIds: 'Roles',
+  creditApplied: 'Credit applied',
+  creditBalance: 'Credit balance',
+  deliveredQty: 'Delivered',
+  shortQty: 'Closed as short',
 };
 
 /** "displayName" → "Name", "deprecatedAt" → "Deprecated at". */
@@ -44,7 +52,7 @@ export function fieldLabel(field: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const MONEY_FIELDS = new Set(['price', 'total']);
+const MONEY_FIELDS = new Set(['price', 'total', 'creditApplied', 'creditBalance']);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** A changed value as text; amounts in minor units are shown as money. */

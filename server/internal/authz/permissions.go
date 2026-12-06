@@ -21,6 +21,7 @@ const (
 	CustomersRead   Permission = "customers:read"
 	CustomersCreate Permission = "customers:create"
 	CustomersUpdate Permission = "customers:update"
+	CustomersCredit Permission = "customers:credit"
 
 	ItemsRead   Permission = "items:read"
 	ItemsWrite  Permission = "items:write"
@@ -29,6 +30,8 @@ const (
 	TransactionsRead      Permission = "transactions:read"
 	TransactionsCreate    Permission = "transactions:create"
 	TransactionsFulfill   Permission = "transactions:fulfill"
+	TransactionsServe     Permission = "transactions:serve"
+	TransactionsSettle    Permission = "transactions:settle"
 	TransactionsEdit      Permission = "transactions:edit"
 	TransactionsDeprecate Permission = "transactions:deprecate"
 
@@ -53,12 +56,15 @@ var catalog = []PermissionInfo{
 	{CustomersRead, "Customers", "Search and view customers"},
 	{CustomersCreate, "Customers", "Create customers"},
 	{CustomersUpdate, "Customers", "Edit customers and their associations"},
+	{CustomersCredit, "Customers", "Adjust a customer's credit balance by hand"},
 	{ItemsRead, "Items", "View the item catalog"},
 	{ItemsWrite, "Items", "Create and edit items"},
 	{ItemsDelete, "Items", "Delete items"},
 	{TransactionsRead, "Transactions", "View transactions"},
-	{TransactionsCreate, "Transactions", "Record new transactions at the counter"},
+	{TransactionsCreate, "Transactions", "Record new sales (Billing)"},
 	{TransactionsFulfill, "Transactions", "Mark line items fulfilled or failed"},
+	{TransactionsServe, "Transactions", "Record deliveries and ask to close undelivered items as short"},
+	{TransactionsSettle, "Transactions", "Approve or reject shortfalls, which turns undelivered items into customer credit"},
 	{TransactionsEdit, "Transactions", "Edit line items of past transactions"},
 	{TransactionsDeprecate, "Transactions", "Remove (deprecate) transactions"},
 	{ReportsRead, "Reporting", "Run and export reports"},

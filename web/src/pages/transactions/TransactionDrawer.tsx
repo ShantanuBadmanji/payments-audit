@@ -31,9 +31,10 @@ import {
   type LineEdit,
   type TransactionEdit,
 } from '../../api/transactions';
-import type { AuditAction, CustomerRef, FulfillmentStatus, Transaction } from '../../api/types';
+import type { AuditAction, CustomerRef, FulfillmentStatus, LineItem, Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
 import { CustomerSelect } from '../../components/CustomerSelect';
+import { deliveryNote, ShortModal } from '../../components/Delivery';
 import { canCorrectLine, CorrectionMenu, PendingLineActions, useFulfill, type Fulfill } from '../../components/Fulfillment';
 import { QuantitySelect } from '../../components/QuantitySelect';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -55,6 +56,7 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
   const txn = useTransaction(id, initial);
   const [editing, setEditing] = useState(false);
   const [deprecating, setDeprecating] = useState(false);
+  const [shorting, setShorting] = useState<LineItem | null>(null);
   const fulfill = useFulfill();
   const now = useNow();
   const t = txn.data;
@@ -110,7 +112,14 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
                 tz={tz}
                 actions={
                   canFulfill
-                    ? { fulfill, canEdit: can('transactions:edit'), userId: profile?.user.id, now }
+                    ? {
+                        fulfill,
+                        canEdit: can('transactions:edit'),
+                        canSettle: can('transactions:settle'),
+                        userId: profile?.user.id,
+                        now,
+                        onShort: setShorting,
+                      }
                     : undefined
                 }
               />
@@ -149,6 +158,7 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
         </Stack>
       )}
       {deprecating && t && <DeprecateModal txn={t} onClose={() => setDeprecating(false)} />}
+      {shorting && t && <ShortModal txn={t} line={shorting} onClose={() => setShorting(null)} />}
     </Drawer>
   );
 }
@@ -156,6 +166,9 @@ export function TransactionDrawer({ id, initial, onClose }: DrawerProps) {
 interface LineActions {
   fulfill: Fulfill;
   canEdit: boolean;
+  canSettle: boolean;
+  /** Opens the close-as-short dialog for a pending line. */
+  onShort: (line: LineItem) => void;
   userId: string | undefined;
   now: number;
 }
@@ -191,7 +204,14 @@ function LinesTable({ txn, tz, actions }: { txn: Transaction; tz: string; action
                   {formatMoney(l.price, txn.currency)} each · {l.group}
                 </Text>
               </Table.Td>
-              <Table.Td ta="right">{l.quantity}</Table.Td>
+              <Table.Td ta="right">
+                {l.quantity}
+                {deliveryNote(l) && (
+                  <Text size="xs" c="dimmed">
+                    {deliveryNote(l)}
+                  </Text>
+                )}
+              </Table.Td>
               <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {formatMoney(l.price * l.quantity, txn.currency)}
               </Table.Td>
@@ -206,9 +226,15 @@ function LinesTable({ txn, tz, actions }: { txn: Transaction; tz: string; action
               {actions && (
                 <Table.Td>
                   {l.fulfillmentStatus === 'PENDING' ? (
-                    <PendingLineActions line={l} busy={busy} onSet={set} />
-                  ) : canCorrectLine(l, actions.userId, actions.canEdit, actions.now) ? (
-                    <CorrectionMenu line={l} busy={busy} onSet={set} />
+                    l.shortfall ? (
+                      <Text size="xs" c="dimmed">
+                        Close requested
+                      </Text>
+                    ) : (
+                      <PendingLineActions line={l} busy={busy} onSet={(s) => (s === 'FAILED' ? actions.onShort(l) : set(s))} />
+                    )
+                  ) : l.shortQty === 0 && canCorrectLine(l, actions.userId, actions.canEdit, actions.now) ? (
+                    <CorrectionMenu line={l} busy={busy} onSet={set} allowFailed={actions.canSettle} />
                   ) : null}
                 </Table.Td>
               )}
@@ -224,6 +250,24 @@ function LinesTable({ txn, tz, actions }: { txn: Transaction; tz: string; action
           </Table.Th>
           <Table.Th colSpan={actions ? 2 : 1} />
         </Table.Tr>
+        {txn.creditApplied > 0 && (
+          <>
+            <Table.Tr>
+              <Table.Td colSpan={2}>Paid with credit</Table.Td>
+              <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                −{formatMoney(txn.creditApplied, txn.currency)}
+              </Table.Td>
+              <Table.Td colSpan={actions ? 2 : 1} />
+            </Table.Tr>
+            <Table.Tr>
+              <Table.Th colSpan={2}>Paid</Table.Th>
+              <Table.Th ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {formatMoney(txn.total - txn.creditApplied, txn.currency)}
+              </Table.Th>
+              <Table.Th colSpan={actions ? 2 : 1} />
+            </Table.Tr>
+          </>
+        )}
       </Table.Tfoot>
     </Table>
   );
@@ -336,22 +380,32 @@ function EditTransaction({ txn, onDone, onReload }: { txn: Transaction; onDone: 
                   <QuantitySelect
                     label={`Quantity of ${l.name}`}
                     value={l.quantity}
+                    // The order was paid in full, so a saved line can only go up.
+                    min={l.lineId ? (txn.lineItems.find((x) => x.lineId === l.lineId)?.quantity ?? 1) : 1}
                     onChange={(q) => setLines((ls) => ls.map((x) => (x.key === l.key ? { ...x, quantity: q } : x)))}
                   />
-                  <ActionIcon
-                    variant="subtle"
-                    color="pamsSlate"
-                    aria-label={`Remove ${l.name}`}
-                    onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
-                  >
-                    <IconX size={16} />
-                  </ActionIcon>
+                  {l.lineId ? (
+                    <div style={{ width: 28 }} />
+                  ) : (
+                    <ActionIcon
+                      variant="subtle"
+                      color="pamsSlate"
+                      aria-label={`Remove ${l.name}`}
+                      onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
+                    >
+                      <IconX size={16} />
+                    </ActionIcon>
+                  )}
                 </>
               )}
             </Group>
           );
         })}
       </Stack>
+      <Text size="sm" c="dimmed">
+        The sale was paid in full, so quantities can only go up and items can be added. To drop something that wasn't
+        delivered, close it as short; the customer is credited.
+      </Text>
       <Select
         label="Add an item"
         placeholder="Search items"

@@ -94,13 +94,22 @@ func TestTransactionsIntegration(t *testing.T) {
 	patch := func(want int, body string) resp {
 		return e.expect(want, "PATCH", "/api/v1/transactions/"+txn, body, owner)
 	}
-	// Edit: change a quantity, remove a line, add an item at today's price.
-	r = patch(200, fmt.Sprintf(`{"version":1,"lines":[{"lineId":%q,"quantity":1},{"itemId":%q,"quantity":1}]}`, espLine, esp))
+	// Edit: an order only grows. Raise a quantity and add an item at today's price.
+	croLine := ls[1]["lineId"].(string)
+	r = patch(200, fmt.Sprintf(`{"version":1,"lines":[{"lineId":%q,"quantity":4},{"lineId":%q,"quantity":1},{"itemId":%q,"quantity":1}]}`, espLine, croLine, esp))
 	ls = lines(r)
-	if num(r.body, "version") != 2 || num(r.body, "total") != 300+400 || len(ls) != 2 || num(ls[1], "price") != 400 {
+	if num(r.body, "version") != 2 || num(r.body, "total") != 4*300+350+400 || len(ls) != 3 || num(ls[2], "price") != 400 {
 		t.Fatalf("edit: %v", r.body)
 	}
-	newLine := ls[1]["lineId"].(string)
+	newLine := ls[2]["lineId"].(string)
+	// It paid in full, so it can't shrink: reducing or removing is refused,
+	// with a pointer to closing the rest as short.
+	if r := patch(409, fmt.Sprintf(`{"version":2,"lines":[{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":1}]}`, espLine, croLine, newLine)); !strings.Contains(str(r.body, "fields", "lines[0].quantity"), "short") {
+		t.Fatalf("reducing: %v", r.body)
+	}
+	if r := patch(409, fmt.Sprintf(`{"version":2,"lines":[{"lineId":%q,"quantity":4},{"lineId":%q,"quantity":1}]}`, espLine, newLine)); !strings.Contains(str(r.body, "fields", "lines"), "short") {
+		t.Fatalf("removing: %v", r.body)
+	}
 
 	// A stale version is refused and the current one reported.
 	if r := patch(409, fmt.Sprintf(`{"version":1,"lines":[{"lineId":%q,"quantity":2}]}`, espLine)); num(r.body["details"].(map[string]any), "currentVersion") != 2 {
@@ -110,20 +119,17 @@ func TestTransactionsIntegration(t *testing.T) {
 	// Fulfilled lines are locked.
 	e.expect(200, "PATCH", "/api/v1/transactions/"+txn+"/fulfillment",
 		fmt.Sprintf(`{"lines":[{"lineId":%q,"status":"FULFILLED"}]}`, espLine), owner) // version 3
-	if r := patch(409, fmt.Sprintf(`{"version":3,"lines":[{"lineId":%q,"quantity":5},{"lineId":%q,"quantity":1}]}`, espLine, newLine)); str(r.body, "fields", "lines[0].quantity") == "" {
+	if r := patch(409, fmt.Sprintf(`{"version":3,"lines":[{"lineId":%q,"quantity":5},{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":1}]}`, espLine, croLine, newLine)); str(r.body, "fields", "lines[0].quantity") == "" {
 		t.Fatalf("changing a fulfilled line: %v", r.body)
-	}
-	if r := patch(409, fmt.Sprintf(`{"version":3,"lines":[{"lineId":%q,"quantity":1}]}`, newLine)); str(r.body, "fields", "lines") == "" {
-		t.Fatalf("removing a fulfilled line: %v", r.body)
 	}
 	patch(400, `{"version":3,"lines":[]}`)
 	patch(400, `{"lines":[]}`) // version is required
-	r = patch(200, fmt.Sprintf(`{"version":3,"lines":[{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":2}]}`, espLine, newLine))
-	if num(r.body, "version") != 4 || num(r.body, "total") != 300+800 {
+	r = patch(200, fmt.Sprintf(`{"version":3,"lines":[{"lineId":%q,"quantity":4},{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":2}]}`, espLine, croLine, newLine))
+	if num(r.body, "version") != 4 || num(r.body, "total") != 4*300+350+800 {
 		t.Fatalf("pending line edit: %v", r.body)
 	}
 	// An edit that changes nothing doesn't bump the version.
-	if r := patch(200, fmt.Sprintf(`{"version":4,"lines":[{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":2}]}`, espLine, newLine)); num(r.body, "version") != 4 {
+	if r := patch(200, fmt.Sprintf(`{"version":4,"lines":[{"lineId":%q,"quantity":4},{"lineId":%q,"quantity":1},{"lineId":%q,"quantity":2}]}`, espLine, croLine, newLine)); num(r.body, "version") != 4 {
 		t.Fatalf("no-op edit: %v", r.body)
 	}
 	// Change the customer.
@@ -157,7 +163,7 @@ func TestTransactionsIntegration(t *testing.T) {
 		t.Fatalf("audit actions: %v", actions)
 	}
 	firstEdit := list(a)[3]["summary"].(string)
-	for _, want := range []string{"Espresso ×3 → ×1", "added Espresso ×1", "removed Croissant ×1", "total 1250 JPY → 700 JPY"} {
+	for _, want := range []string{"Espresso ×3 → ×4", "added Espresso ×1", "total 1250 JPY → 1950 JPY"} {
 		if !strings.Contains(firstEdit, want) {
 			t.Errorf("edit summary %q lacks %q", firstEdit, want)
 		}
@@ -274,6 +280,7 @@ func TestTransactionAccess(t *testing.T) {
 	e.expect(200, "GET", "/api/v1/audit", "", auditor)
 	e.expect(403, "POST", "/api/v1/transactions", body, auditor)
 
-	e.expect(200, "PATCH", "/api/v1/transactions/"+txn, `{"version":1,"lines":[{"itemId":"`+item+`","quantity":2}]}`, manager)
+	lineID := lines(e.expect(200, "GET", "/api/v1/transactions/"+txn, "", ownerA))[0]["lineId"].(string)
+	e.expect(200, "PATCH", "/api/v1/transactions/"+txn, fmt.Sprintf(`{"version":1,"lines":[{"lineId":%q,"quantity":2}]}`, lineID), manager)
 	e.expect(200, "POST", "/api/v1/transactions/"+txn+"/deprecate", `{"reason":"test sale"}`, manager)
 }

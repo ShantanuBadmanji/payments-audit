@@ -76,6 +76,8 @@ func newIntegrationEnv(t *testing.T) testEnv {
 		Customers:    &handlers.Customers{Svc: services.NewCustomerService(d, st)},
 		Items:        &handlers.Items{Svc: services.NewItemService(d, st)},
 		Transactions: &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
+		Serving:      &handlers.Serving{Svc: services.NewServingService(d, st)},
+		Credit:       &handlers.Credit{Svc: services.NewCreditService(d, st)},
 		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
 		Reports:      &handlers.Reports{Svc: services.NewReportService(st)},
 		Dashboard:    &handlers.Dashboard{Svc: services.NewReportService(st)},

@@ -46,7 +46,9 @@ export function AppLayout() {
             )}
           </Group>
 
-          <Menu position="bottom-end" width={240}>
+          {/* Fixed, like the header it hangs from: positioned absolutely, phones
+              placed it off-screen from the second open on (and widened the page). */}
+          <Menu position="bottom-end" width={240} floatingStrategy="fixed">
             <Menu.Target>
               <UnstyledButton aria-label="Account menu">
                 <Group gap="xs" wrap="nowrap">

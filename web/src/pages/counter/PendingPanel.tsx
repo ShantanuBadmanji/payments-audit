@@ -1,10 +1,11 @@
 import { Anchor, Badge, Button, Card, Center, Group, Loader, Paper, SegmentedControl, Stack, Text, Title } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconChecks, IconClockExclamation } from '@tabler/icons-react';
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { usePendingQueue, useTransactionCount } from '../../api/transactions';
-import type { FulfillmentStatus, LineItem, Transaction } from '../../api/types';
+import { delivered, type FulfillmentStatus, type LineItem, type Transaction } from '../../api/types';
 import { useAuth } from '../../auth/useAuth';
+import { ShortModal } from '../../components/Delivery';
 import { PendingLineActions, useFulfill } from '../../components/Fulfillment';
 import { LoadError } from '../../components/LoadError';
 import { addDays, formatAge, formatDateTime, todayIn } from '../../lib/dates';
@@ -54,6 +55,7 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
   const older = useTransactionCount({ status: 'PENDING', end: start ? addDays(start, -1) : undefined }, start !== null);
   const olderCount = start ? (older.data ?? 0) : 0;
   const fulfill = useFulfill();
+  const [shorting, setShorting] = useState<{ txn: Transaction; line: LineItem } | null>(null);
   const titleId = useId();
   const orders = queue.data?.items ?? [];
   const more = Boolean(queue.data?.nextCursor);
@@ -129,13 +131,26 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
                               ×{l.quantity}
                             </Text>
                           )}
+                          {delivered(l) > 0 && (
+                            <Text span size="xs" c="dimmed">
+                              {' '}
+                              ({delivered(l)} delivered)
+                            </Text>
+                          )}
                         </Text>
-                        <PendingLineActions
-                          line={l}
-                          context={`for ${t.customer.displayName}`}
-                          busy={fulfill.busy.has(l.lineId)}
-                          onSet={(s) => setLines(t, [l], s)}
-                        />
+                        {l.shortfall ? (
+                          <Badge variant="light" color="yellow" c="var(--color-text)" tt="none">
+                            Close requested
+                          </Badge>
+                        ) : (
+                          <PendingLineActions
+                            line={l}
+                            context={`for ${t.customer.displayName}`}
+                            busy={fulfill.busy.has(l.lineId)}
+                            // Failing a line credits the customer, so it asks why first.
+                            onSet={(s) => (s === 'FAILED' ? setShorting({ txn: t, line: l }) : setLines(t, [l], s))}
+                          />
+                        )}
                       </Group>
                     ))}
                   </Stack>
@@ -144,13 +159,19 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
                       <Text size="xs" c="dimmed">
                         {done > 0 ? `${done} of ${t.lineItems.length} items done` : ''}
                       </Text>
-                      {pending.length > 1 && (
+                      {pending.filter((l) => !l.shortfall).length > 1 && (
                         <Button
                           size="compact-sm"
                           variant="subtle"
                           leftSection={<IconChecks size={16} />}
                           disabled={pending.some((l) => fulfill.busy.has(l.lineId))}
-                          onClick={() => setLines(t, pending, 'FULFILLED')}
+                          onClick={() =>
+                            setLines(
+                              t,
+                              pending.filter((l) => !l.shortfall),
+                              'FULFILLED',
+                            )
+                          }
                           aria-label={`Mark all fulfilled for ${t.customer.displayName}`}
                         >
                           All fulfilled
@@ -169,6 +190,7 @@ export function PendingPanel({ onOpen }: { onOpen: (t: Transaction) => void }) {
           Showing the {orders.length} oldest. More appear as these are done.
         </Text>
       )}
+      {shorting && <ShortModal txn={shorting.txn} line={shorting.line} onClose={() => setShorting(null)} />}
       {olderCount > 0 && (
         <Group gap={6} mt="xs" wrap="nowrap">
           <IconClockExclamation size={16} aria-hidden style={{ flexShrink: 0, color: 'var(--color-text-muted)' }} />

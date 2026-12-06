@@ -25,7 +25,7 @@ describe('routing and access', () => {
   it('shows only the sections the user may open', async () => {
     renderApp(<App />, { route: '/', profile: cashier });
     const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
-    for (const label of ['Counter', 'Transactions', 'Customers', 'Items']) {
+    for (const label of ['Billing', 'Transactions', 'Customers', 'Items']) {
       expect(within(nav).getByRole('link', { name: label })).toBeInTheDocument();
     }
     for (const label of ['Reports', 'Dashboard', 'Users', 'Roles', 'Activity log', 'Organizations']) {

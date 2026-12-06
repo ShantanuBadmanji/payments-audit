@@ -34,32 +34,56 @@ func keep(t *models.Transaction, qty ...int64) []LineEdit {
 
 var editor = &authz.Principal{UserID: bson.NewObjectID(), Name: "Manny"}
 
+// An order was paid in full, so it can only grow.
+func TestApplyLineEditsNeverShrink(t *testing.T) {
+	cur := testTxn()
+	now := time.Now()
+	for name, edits := range map[string][]LineEdit{
+		"reduce a quantity": keep(cur, 1, 1, 1),
+		"remove a line":     keep(cur, 2, 1),
+	} {
+		_, _, err := applyLineEdits(cur, edits, nil, "USD", editor, now)
+		e, ok := apperr.As(err)
+		if !ok || e.Status != 409 || !strings.Contains(strings.Join(mapValues(e.Fields), " "), "short") {
+			t.Errorf("%s: err = %#v, want 409 pointing at close-as-short", name, err)
+		}
+	}
+}
+
+func mapValues(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
+
 func TestApplyLineEditsAllowed(t *testing.T) {
 	cur := testTxn()
 	now := time.Now()
 	tea := &models.Item{ID: bson.NewObjectID(), Name: "Tea", Price: 200, Group: "tea", Tags: []string{"hot"}}
 
-	// Change a pending quantity, drop a pending line, add an item.
-	edits := append(keep(cur, 3, 1), LineEdit{ItemID: tea.ID.Hex(), Quantity: 2})
+	// Raise a pending quantity and add an item.
+	edits := append(keep(cur, 3, 1, 1), LineEdit{ItemID: tea.ID.Hex(), Quantity: 2})
 	lines, changes, err := applyLineEdits(cur, edits, map[models.ID]*models.Item{tea.ID: tea}, "USD", editor, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Espresso ×2 → ×3", "added Tea ×2", "removed Muffin ×1"}
+	want := []string{"Espresso ×2 → ×3", "added Tea ×2"}
 	if strings.Join(changes, "|") != strings.Join(want, "|") {
 		t.Errorf("changes = %q, want %q", changes, want)
 	}
-	if len(lines) != 3 || lines[0].Quantity != 3 || lines[0].UpdatedByName != "Manny" {
+	if len(lines) != 4 || lines[0].Quantity != 3 || lines[0].UpdatedByName != "Manny" {
 		t.Errorf("lines = %+v", lines)
 	}
 	if lines[1].UpdatedByName != "" {
 		t.Errorf("untouched fulfilled line must keep its metadata: %+v", lines[1])
 	}
-	added := lines[2]
+	added := lines[3]
 	if added.FulfillmentStatus != models.LinePending || added.Price != 200 || added.LineID.IsZero() {
 		t.Errorf("new line = %+v", added)
 	}
-	if total, _ := totalOf(lines); total != 3*300+350+2*200 {
+	if total, _ := totalOf(lines); total != 3*300+350+300+2*200 {
 		t.Errorf("total = %d", total)
 	}
 
@@ -119,9 +143,9 @@ func TestTotalOfLimit(t *testing.T) {
 
 func TestApplyFulfillment(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
-	cashier := &authz.Principal{UserID: bson.NewObjectID(), Name: "Cass", Perms: authz.NewSet(authz.TransactionsFulfill)}
-	other := &authz.Principal{UserID: bson.NewObjectID(), Name: "Otto", Perms: authz.NewSet(authz.TransactionsFulfill)}
-	manager := &authz.Principal{UserID: bson.NewObjectID(), Name: "Manny", Perms: authz.NewSet(authz.TransactionsFulfill, authz.TransactionsEdit)}
+	cashier := &authz.Principal{UserID: bson.NewObjectID(), Name: "Cass", Perms: authz.NewSet(authz.TransactionsFulfill, authz.TransactionsSettle)}
+	other := &authz.Principal{UserID: bson.NewObjectID(), Name: "Otto", Perms: authz.NewSet(authz.TransactionsFulfill, authz.TransactionsSettle)}
+	manager := &authz.Principal{UserID: bson.NewObjectID(), Name: "Manny", Perms: authz.NewSet(authz.TransactionsFulfill, authz.TransactionsSettle, authz.TransactionsEdit)}
 	set := func(cur *models.Transaction, i int, status, from string) LineStatusInput {
 		return LineStatusInput{LineID: cur.LineItems[i].LineID.Hex(), Status: status, From: from}
 	}
@@ -135,7 +159,7 @@ func TestApplyFulfillment(t *testing.T) {
 
 	t.Run("routine steps", func(t *testing.T) {
 		cur := fresh(time.Hour)
-		next, corrections, err := applyFulfillment(cur, []LineStatusInput{
+		next, corrections, _, err := applyFulfillment(cur, []LineStatusInput{
 			set(cur, 0, models.LineFulfilled, models.LinePending),
 			set(cur, 2, models.LineFailed, ""),
 		}, other, now)
@@ -163,9 +187,58 @@ func TestApplyFulfillment(t *testing.T) {
 		}
 	})
 
+	t.Run("failing a line closes it as short and credits it", func(t *testing.T) {
+		cur := fresh(time.Hour)
+		cur.Customer.ID = bson.NewObjectID()
+		cur.LineItems[0].DeliveredQty = 1 // 1 of 2 espressos already handed over
+		next, _, credits, err := applyFulfillment(cur, []LineStatusInput{set(cur, 0, models.LineFailed, "")}, other, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Nothing was delivered after failing, so the whole line is short.
+		l := next.LineItems[0]
+		if l.FulfillmentStatus != models.LineFailed || l.ShortQty != 2 || l.DeliveredQty != 0 {
+			t.Errorf("line = %+v", l)
+		}
+		if len(credits) != 1 || credits[0].Amount != 600 || credits[0].Kind != models.CreditShortfall || credits[0].CustomerID != cur.Customer.ID {
+			t.Errorf("credits = %+v", credits)
+		}
+		if next.Total != cur.Total {
+			t.Error("the total must never change")
+		}
+	})
+
+	t.Run("failing needs transactions:settle", func(t *testing.T) {
+		cur := fresh(time.Hour)
+		server := &authz.Principal{UserID: bson.NewObjectID(), Name: "Sam", Perms: authz.NewSet(authz.TransactionsFulfill)}
+		_, _, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 0, models.LineFailed, "")}, server, now)
+		e, ok := apperr.As(err)
+		if !ok || e.Status != 403 || e.Fields["lines[0].status"] == "" {
+			t.Fatalf("err = %#v, want 403 on lines[0].status", err)
+		}
+	})
+
+	t.Run("a line closed as short is not reopened here", func(t *testing.T) {
+		cur := fresh(time.Hour)
+		cur.LineItems[0].FulfillmentStatus, cur.LineItems[0].ShortQty = models.LineFailed, 2
+		_, _, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 0, models.LinePending, "")}, manager, now)
+		if e, ok := apperr.As(err); !ok || e.Status != 409 {
+			t.Fatalf("err = %#v, want 409", err)
+		}
+	})
+
+	t.Run("fulfilling delivers the whole quantity", func(t *testing.T) {
+		cur := fresh(time.Hour)
+		cur.LineItems[0].DeliveredQty = 1
+		next, _, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 0, models.LineFulfilled, "")}, other, now)
+		if err != nil || next.LineItems[0].DeliveredQty != 2 || next.LineItems[0].Delivered() != 2 {
+			t.Fatalf("next = %+v, err = %v", next, err)
+		}
+	})
+
 	t.Run("no-op", func(t *testing.T) {
 		cur := fresh(time.Hour)
-		next, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFulfilled, "")}, other, now)
+		next, _, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFulfilled, "")}, other, now)
 		if err != nil || next != nil {
 			t.Fatalf("next = %v, err = %v; want nil, nil", next, err)
 		}
@@ -173,7 +246,7 @@ func TestApplyFulfillment(t *testing.T) {
 
 	t.Run("own undo within the window", func(t *testing.T) {
 		cur := fresh(UndoWindow)
-		next, corrections, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LinePending, models.LineFulfilled)}, cashier, now)
+		next, corrections, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LinePending, models.LineFulfilled)}, cashier, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +257,7 @@ func TestApplyFulfillment(t *testing.T) {
 
 	t.Run("own change to another final status is audited", func(t *testing.T) {
 		cur := fresh(time.Second)
-		_, corrections, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFailed, "")}, cashier, now)
+		_, corrections, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFailed, "")}, cashier, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +275,7 @@ func TestApplyFulfillment(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cur := fresh(tc.ago)
-			_, _, err := applyFulfillment(cur, []LineStatusInput{
+			_, _, _, err := applyFulfillment(cur, []LineStatusInput{
 				set(cur, 0, models.LineFulfilled, ""), // allowed on its own, but the request is all or nothing
 				set(cur, 1, models.LineFailed, ""),
 			}, tc.p, now)
@@ -215,7 +288,7 @@ func TestApplyFulfillment(t *testing.T) {
 
 	t.Run("manager correction is audited", func(t *testing.T) {
 		cur := fresh(time.Hour)
-		next, corrections, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFailed, models.LineFulfilled)}, manager, now)
+		next, corrections, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFailed, models.LineFulfilled)}, manager, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +302,7 @@ func TestApplyFulfillment(t *testing.T) {
 
 	t.Run("stale from", func(t *testing.T) {
 		cur := fresh(time.Hour)
-		_, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFailed, models.LinePending)}, manager, now)
+		_, _, _, err := applyFulfillment(cur, []LineStatusInput{set(cur, 1, models.LineFailed, models.LinePending)}, manager, now)
 		e, ok := apperr.As(err)
 		if !ok || e.Status != 409 || !strings.Contains(e.Fields["lines[0].from"], "Croissant is now FULFILLED (by Cass)") {
 			t.Fatalf("err = %#v", err)
@@ -238,7 +311,7 @@ func TestApplyFulfillment(t *testing.T) {
 
 	t.Run("bad line ids", func(t *testing.T) {
 		cur := fresh(time.Hour)
-		_, _, err := applyFulfillment(cur, []LineStatusInput{
+		_, _, _, err := applyFulfillment(cur, []LineStatusInput{
 			set(cur, 0, models.LineFulfilled, ""),
 			set(cur, 0, models.LineFailed, ""),
 			{LineID: bson.NewObjectID().Hex(), Status: models.LineFulfilled},

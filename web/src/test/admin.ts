@@ -42,7 +42,7 @@ export function makeRole(overrides: Partial<Role> = {}): Role {
 export function systemRoles(): Role[] {
   return [
     makeRole({ id: 'r-admin', name: 'Admin', description: 'Full access', permissions: ALL_PERMISSIONS, system: true, userCount: 2 }),
-    makeRole({ id: 'r-cashier', name: 'Cashier', description: 'Counter staff', permissions: CASHIER_PERMISSIONS, system: true, userCount: 2 }),
+    makeRole({ id: 'r-cashier', name: 'Cashier', description: 'Billing staff', permissions: CASHIER_PERMISSIONS, system: true, userCount: 2 }),
   ];
 }
 

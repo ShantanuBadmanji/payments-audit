@@ -1,5 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, query } from './client';
+import { creditKeys } from './credit';
+import { customerKeys } from './customers';
 import type { AuditEntry, FulfillmentStatus, Page, Transaction } from './types';
 
 export interface TransactionFilter {
@@ -13,6 +15,8 @@ export interface TransactionFilter {
 export interface NewTransaction {
   customerId: string;
   lines: { itemId: string; quantity: number }[];
+  /** Customer credit (minor units) to pay part of the total with. */
+  creditAmount?: number;
 }
 
 /** An existing line (lineId) or a new one (itemId). */
@@ -34,7 +38,7 @@ export const PENDING_POLL_MS = 15_000;
 export interface TransactionEdit {
   version: number;
   customerId?: string;
-  /** The complete new list; existing lines left out are removed. */
+  /** The complete new list. An order only grows: quantities can go up and items can be added, never down. */
   lines?: LineEdit[];
 }
 
@@ -46,10 +50,12 @@ export const txnKeys = {
   pending: ['transactions', 'pending'] as const,
   pendingQueue: (start: string | null) => ['transactions', 'pending', start ?? 'any'] as const,
   count: (f: TransactionCountFilter) => ['transactions', 'count', f] as const,
+  shortfalls: ['transactions', 'shortfalls'] as const,
 };
 
 export interface TransactionCountFilter {
   status?: FulfillmentStatus;
+  shortfall?: 'open';
   /** YYYY-MM-DD in the org's timezone, inclusive. */
   start?: string;
   end?: string;
@@ -104,6 +110,20 @@ export function usePendingQueue(start: string | null, enabled = true) {
   });
 }
 
+/**
+ * Orders with an open request to close an item as short, oldest first: the
+ * cashier's list of decisions to make.
+ */
+export function useShortfallQueue(enabled = true) {
+  return useQuery({
+    queryKey: txnKeys.shortfalls,
+    queryFn: ({ signal }) =>
+      api<Page<Transaction>>(`/transactions${query({ shortfall: 'open', order: 'oldest', limit: 50 })}`, { signal }),
+    enabled,
+    refetchInterval: PENDING_POLL_MS,
+  });
+}
+
 /** How many transactions match f, across every page. */
 export function useTransactionCount(f: TransactionCountFilter, enabled = true) {
   return useQuery({
@@ -136,6 +156,9 @@ function useTxnMutation<V>(fn: (v: V) => Promise<Transaction>) {
       );
       void qc.invalidateQueries({ queryKey: txnKeys.all });
       void qc.invalidateQueries({ queryKey: auditKeys.all });
+      // Sales, closing items as short and removing orders all move credit.
+      void qc.invalidateQueries({ queryKey: creditKeys.all });
+      void qc.invalidateQueries({ queryKey: customerKeys.all });
     },
   });
 }
@@ -151,6 +174,29 @@ export const useUpdateTransaction = () =>
 export const useSetFulfillment = () =>
   useTxnMutation(({ id, lines }: { id: string; lines: LineStatusChange[] }) =>
     api<Transaction>(`/transactions/${id}/fulfillment`, { method: 'PATCH', body: { lines } }),
+  );
+
+const lineUrl = (id: string, lineId: string) => `/transactions/${id}/lines/${lineId}`;
+
+export const useDeliver = () =>
+  useTxnMutation(({ id, lineId, quantity }: { id: string; lineId: string; quantity: number }) =>
+    api<Transaction>(`${lineUrl(id, lineId)}/deliver`, { method: 'POST', body: { quantity } }),
+  );
+
+/** A cashier's request closes the line at once; anyone else's waits for one. */
+export const useRequestShort = () =>
+  useTxnMutation(({ id, lineId, reason }: { id: string; lineId: string; reason: string }) =>
+    api<Transaction>(`${lineUrl(id, lineId)}/short`, { method: 'POST', body: { reason } }),
+  );
+
+export const useWithdrawShort = () =>
+  useTxnMutation(({ id, lineId }: { id: string; lineId: string }) =>
+    api<Transaction>(`${lineUrl(id, lineId)}/short`, { method: 'DELETE' }),
+  );
+
+export const useSettleShort = () =>
+  useTxnMutation(({ id, lineId, decision, note }: { id: string; lineId: string; decision: 'approve' | 'reject'; note?: string }) =>
+    api<Transaction>(`${lineUrl(id, lineId)}/settle`, { method: 'POST', body: { decision, note } }),
   );
 
 export const useDeprecateTransaction = () =>

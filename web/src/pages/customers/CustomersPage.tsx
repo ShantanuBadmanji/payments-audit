@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Center, Code, Loader, Stack, Table, Text, TextInput, VisuallyHidden } from '@mantine/core';
+import { ActionIcon, Anchor, Button, Center, Code, Loader, Stack, Table, Text, TextInput, VisuallyHidden } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconPencil, IconPlus, IconSearch } from '@tabler/icons-react';
 import { useState } from 'react';
@@ -9,10 +9,14 @@ import { LoadError } from '../../components/LoadError';
 import { assocHint } from '../../lib/customers';
 import { PageHeader } from '../../components/PageHeader';
 import { TagList } from '../../components/TagList';
+import { formatMoney } from '../../lib/money';
+import { CreditModal } from './CreditModal';
 import { CustomerFormModal } from './CustomerFormModal';
 
 export default function CustomersPage() {
-  const { can } = useAuth();
+  const { can, profile } = useAuth();
+  const currency = profile?.org?.currency ?? 'USD';
+  const [crediting, setCrediting] = useState<Customer | null>(null);
   const [search, setSearch] = useState('');
   const [query] = useDebouncedValue(search.trim(), 250);
   const list = useCustomerList(query);
@@ -62,6 +66,7 @@ export default function CustomersPage() {
                 <Table.Th>Name</Table.Th>
                 <Table.Th>Slug</Table.Th>
                 <Table.Th>Tags</Table.Th>
+                <Table.Th ta="right">Credit</Table.Th>
                 {canEdit && (
                   <Table.Th w={56}>
                     <VisuallyHidden>Actions</VisuallyHidden>
@@ -85,6 +90,11 @@ export default function CustomersPage() {
                   </Table.Td>
                   <Table.Td>
                     <TagList tags={c.tags} />
+                  </Table.Td>
+                  <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    <Anchor component="button" type="button" size="sm" onClick={() => setCrediting(c)} aria-label={`Credit for ${c.displayName}`}>
+                      {c.creditBalance > 0 ? formatMoney(c.creditBalance, currency) : 'None'}
+                    </Anchor>
                   </Table.Td>
                   {canEdit && (
                     <Table.Td>
@@ -111,6 +121,7 @@ export default function CustomersPage() {
         </Text>
       )}
 
+      {crediting && <CreditModal customer={crediting} onClose={() => setCrediting(null)} />}
       {editing !== null && (
         <CustomerFormModal customer={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />
       )}

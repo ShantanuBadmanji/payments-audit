@@ -50,7 +50,7 @@ collections, since Atlas application users usually can't run `dropDatabase`.
 ## Access control
 
 Authorization checks **permissions**, never role names. Each org has four system roles
-(Admin, Manager, Cashier, Auditor), and admins can add custom roles. A user's
+(Admin, Manager, Cashier, Server, Auditor), and admins can add custom roles. A user's
 permissions are the union of their roles. The person who signs up becomes the org
 **Owner**: they always hold every permission, and ownership can be transferred.
 Platform **super admins** are created only through `pamsctl` and can reach only
@@ -107,12 +107,18 @@ Administration rules (the server enforces them; the UI explains them):
 | GET / PATCH | `/api/v1/items/{id}` | `items:read` / `items:write` |
 | DELETE | `/api/v1/items/{id}` | `items:delete`. Hard delete; transactions keep their own snapshot |
 
-| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&order=&after=&limit=` | `transactions:read`. Newest first, or oldest first with `order=oldest` (the counter's pending queue). `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
-| GET | `/api/v1/transactions/count?start=&end=&status=&customerId=&deprecated=` | `transactions:read`. `{"count": n}` for the same filters as the list, across all pages |
-| POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}]}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency |
+| GET | `/api/v1/transactions?start=&end=&status=&customerId=&deprecated=&shortfall=&order=&after=&limit=` | `transactions:read`. `shortfall=open` lists orders with a request waiting for a cashier. Newest first, or oldest first with `order=oldest` (the Billing screen's pending queue). `start`/`end` are `YYYY-MM-DD` days in the org's timezone (inclusive); `status` matches transactions with a line in that state; deprecated ones are hidden unless `deprecated=include` or `only` |
+| GET | `/api/v1/transactions/count?start=&end=&status=&customerId=&deprecated=&shortfall=` | `transactions:read`. `{"count": n}` for the same filters as the list, across all pages |
+| POST | `/api/v1/transactions` | `transactions:create`. `{customerId, lines: [{itemId, quantity}], creditAmount?}`. The server snapshots customer and items, merges repeated items, computes the total and copies the org currency. `creditAmount` pays part of the total from the customer's credit (409 if they have less); the sale records it as `creditApplied` |
 | GET | `/api/v1/transactions/{id}` | `transactions:read` |
-| PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). Only PENDING lines can change or be removed; a stale `version` gets 409 with `details.currentVersion` |
+| PATCH | `/api/v1/transactions/{id}` | `transactions:edit`. `{version, customerId?, lines?}`; `lines` is the complete new list (`{lineId, quantity}` keeps a line, `{itemId, quantity}` adds one). An order only grows: quantities can be raised on PENDING lines and items added, but nothing is reduced or removed (409; close it as short instead). A stale `version` gets 409 with `details.currentVersion` |
 | PATCH | `/api/v1/transactions/{id}/fulfillment` | `transactions:fulfill`. `{lines: [{lineId, status, from?}]}` with `PENDING`/`FULFILLED`/`FAILED`; all or nothing. `from` is the status the client showed: if the line has changed since, 409 names who changed it. See the rules below |
+| POST | `/api/v1/transactions/{id}/lines/{lineId}/deliver` | `transactions:serve`. `{quantity}`: records that many more were handed over (never more than is left). The line becomes FULFILLED when all are |
+| POST | `/api/v1/transactions/{id}/lines/{lineId}/short` | `transactions:serve`. `{reason}`: asks to close the undelivered rest as short. With `transactions:settle` it takes effect at once; otherwise it waits in the cashier's queue |
+| DELETE | `/api/v1/transactions/{id}/lines/{lineId}/short` | `transactions:serve`. Withdraws an open request (its author, or a cashier) |
+| POST | `/api/v1/transactions/{id}/lines/{lineId}/settle` | `transactions:settle`. `{decision: approve\|reject, note?}`; a note is required to reject. Approving closes the line and credits the customer |
+| GET | `/api/v1/customers/{id}/credit?after=&limit=` | `customers:read`. `{balance, entries}`: the credit ledger, newest first |
+| POST | `/api/v1/customers/{id}/credit` | `customers:credit`. `{amount, reason}`: a manual correction (positive adds, negative takes back; never below zero) |
 | POST | `/api/v1/transactions/{id}/deprecate` | `transactions:deprecate`. `{reason}`. Logical delete: hidden from lists and reports, never removed |
 | GET | `/api/v1/audit?entity=&entityId=&actorId=&action=&start=&end=&after=&limit=` | `audit:read`. Newest first. `entity` is `transaction`, `customer`, `item`, `user`, `role` or `org`; dates are org-timezone days. Each entry has a readable `summary` and `changes: [{field, before, after}]` (bookkeeping fields left out; embedded customers and line items shown by name) |
 | POST | `/api/v1/me/password` | Any org user. `{currentPassword, newPassword}`; signs out your other sessions. Rate limited |
@@ -171,8 +177,37 @@ Fulfillment rules:
   except an own undo back to PENDING within those 2 minutes.
 - Deprecated transactions can't be changed (409).
 
-The Counter shows a pending queue that refreshes every 15 s (polling, not change
-streams). It has one-tap fulfilled/failed buttons with Undo; the transaction
+Delivery and credit rules:
+
+- **A paid total never changes.** Whatever is not delivered is not taken off the
+  order; it comes back to the customer as **credit**. Editing can only add to an
+  order.
+- The person serving (the **Server** role, `transactions:serve`) records what was
+  delivered, in as many steps as needed, on the Serving page. If the rest of a line
+  can't be delivered they ask for it to be closed as short, with a reason. They
+  can't change prices, items or amounts, and can't issue credit.
+- A cashier (`transactions:settle`) approves or rejects each request on the Billing
+  screen.
+  Approving closes the line (FULFILLED if anything was delivered, otherwise FAILED)
+  and writes the undelivered value, at the price when sold, to the customer's credit
+  ledger. A cashier closing a line themselves skips the request. Rejecting returns
+  the line to the person serving with a reason. Closing a line as short is final.
+- Credit is a ledger per customer (`credit_entries`), written in the same database
+  transaction as whatever caused it, so a balance always equals the sum of its
+  entries. It is in the org currency, never goes below zero and does not expire.
+  Billing applies it automatically to the customer's next sale unless
+  unticked; the sale then shows subtotal, credit used and amount to pay.
+- Removing (deprecating) a sale gives back any credit paid into it, and takes
+  back the credit it issued, unless the customer has already spent that.
+- Reports: *Total sales* is what was sold. For each line, *fulfilled* counts what
+  was delivered, *pending* what is still to deliver and *failed* what was closed
+  as short and credited.
+- Existing orgs need `make sync-roles` (or `cd server && go run ./cmd/pamsctl sync-roles`)
+  once to gain the Server role and the new permissions on their system roles. It is
+  safe to run again.
+
+The Billing screen (`/counter`) shows a pending queue that refreshes every
+15 s (polling, not change streams). It has one-tap fulfilled and can't-deliver buttons (the latter asks why, then closes the rest as short); fulfilled has Undo; the transaction
 drawer offers the same actions plus corrections. The queue shows today's orders
 by default, or the last 7 days or every date; the choice is remembered on that
 device. When it leaves out older pending orders, it says how many there are,

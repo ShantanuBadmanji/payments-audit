@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   Center,
+  Checkbox,
   Chip,
   Divider,
   Grid,
@@ -24,6 +25,7 @@ import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconSearch, IconShoppingCartOff, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import { isApiError } from '../../api/client';
+import { useCredit } from '../../api/credit';
 import { useItemList } from '../../api/items';
 import { useCreateTransaction } from '../../api/transactions';
 import type { CustomerRef, Item, Transaction } from '../../api/types';
@@ -36,6 +38,7 @@ import { matchesWords } from '../../lib/slug';
 import { TransactionDrawer } from '../transactions/TransactionDrawer';
 import classes from './CounterPage.module.css';
 import { PendingPanel } from './PendingPanel';
+import { ShortfallQueue } from './ShortfallQueue';
 
 interface CartLine {
   item: Item;
@@ -53,7 +56,12 @@ export default function CounterPage() {
   const [group, setGroup] = useState(ALL);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<Transaction | null>(null);
+  const [useCreditOn, setUseCredit] = useState(true);
   const create = useCreateTransaction();
+  // Credit from earlier undelivered items pays for this order first, unless
+  // the cashier unticks it.
+  const credit = useCredit(customer?.id, can('customers:read'));
+  const balance = credit.data?.balance ?? 0;
 
   // The whole catalog is loaded once and filtered locally, so picking items
   // never waits on the network.
@@ -73,6 +81,8 @@ export default function CounterPage() {
   );
 
   const total = cart.reduce((sum, l) => sum + l.item.price * l.quantity, 0);
+  const creditUsed = useCreditOn ? Math.min(balance, total) : 0;
+  const toPay = total - creditUsed;
   const inCart = (id: string) => cart.find((l) => l.item.id === id)?.quantity ?? 0;
 
   const add = (item: Item) => {
@@ -89,6 +99,7 @@ export default function CounterPage() {
   const reset = () => {
     setCart([]);
     setCustomer(null);
+    setUseCredit(true);
     setSearch('');
     setError(null);
   };
@@ -98,13 +109,20 @@ export default function CounterPage() {
     if (!canComplete) return;
     setError(null);
     create.mutate(
-      { customerId: customer.id, lines: cart.map((l) => ({ itemId: l.item.id, quantity: l.quantity })) },
+      {
+        customerId: customer.id,
+        lines: cart.map((l) => ({ itemId: l.item.id, quantity: l.quantity })),
+        ...(creditUsed > 0 && { creditAmount: creditUsed }),
+      },
       {
         onSuccess: (t) => {
           notifications.show({
             color: 'teal',
             title: 'Sale recorded',
-            message: `${formatMoney(t.total, t.currency)} for ${t.customer.displayName}`,
+            message:
+              t.creditApplied > 0
+                ? `${formatMoney(t.total - t.creditApplied, t.currency)} to pay for ${t.customer.displayName} (${formatMoney(t.creditApplied, t.currency)} paid with credit)`
+                : `${formatMoney(t.total, t.currency)} for ${t.customer.displayName}`,
           });
           reset();
         },
@@ -120,6 +138,10 @@ export default function CounterPage() {
           if (missing.length > 0) {
             setError(`No longer available: ${missing.join(', ')}. Remove it and try again.`);
             void itemsQuery.refetch();
+          } else if (isApiError(err) && err.fields.creditAmount) {
+            // The balance changed since it was loaded.
+            setError("The customer's credit changed. Check the amount and try again.");
+            void credit.refetch();
           } else {
             setError(isApiError(err) ? err.message : 'Could not record the sale. Please try again.');
           }
@@ -136,7 +158,7 @@ export default function CounterPage() {
       <Grid.Col span={{ base: 12, md: 7, lg: 8 }}>
         <Stack>
           <Title order={1} size="h2">
-            Counter
+            Billing
           </Title>
           <CustomerSelect value={customer} onChange={setCustomer} canCreate={can('customers:create')} autoFocus />
           <TextInput
@@ -258,10 +280,34 @@ export default function CounterPage() {
                 </ScrollArea.Autosize>
               )}
               <Divider />
+              {balance > 0 && cart.length > 0 && (
+                <Checkbox
+                  checked={useCreditOn}
+                  onChange={(e) => setUseCredit(e.currentTarget.checked)}
+                  label={`Use ${customer?.displayName}'s credit`}
+                  description={`${formatMoney(balance, currency)} available`}
+                />
+              )}
+              {creditUsed > 0 && (
+                <>
+                  <Group justify="space-between">
+                    <Text size="sm">Subtotal</Text>
+                    <Text size="sm" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {formatMoney(total, currency)}
+                    </Text>
+                  </Group>
+                  <Group justify="space-between">
+                    <Text size="sm">Credit used</Text>
+                    <Text size="sm" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      −{formatMoney(creditUsed, currency)}
+                    </Text>
+                  </Group>
+                </>
+              )}
               <Group justify="space-between">
-                <Text fw={600}>Total</Text>
+                <Text fw={600}>{creditUsed > 0 ? 'To pay' : 'Total'}</Text>
                 <Text fw={700} size="xl" style={{ fontVariantNumeric: 'tabular-nums' }} aria-live="polite">
-                  {formatMoney(total, currency)}
+                  {formatMoney(toPay, currency)}
                 </Text>
               </Group>
               {error && (
@@ -281,6 +327,7 @@ export default function CounterPage() {
               </Text>
             </Stack>
           </Card>
+          {can('transactions:settle') && <ShortfallQueue />}
           {can('transactions:fulfill') && <PendingPanel onOpen={setOpened} />}
         </div>
       </Grid.Col>

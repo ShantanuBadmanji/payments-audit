@@ -15,14 +15,15 @@ import (
 )
 
 const (
-	CollOrgs         = "orgs"
-	CollUsers        = "users"
-	CollRoles        = "roles"
-	CollSessions     = "sessions"
-	CollCustomers    = "customers"
-	CollItems        = "items"
-	CollTransactions = "transactions"
-	CollAuditLogs    = "audit_logs"
+	CollOrgs          = "orgs"
+	CollUsers         = "users"
+	CollRoles         = "roles"
+	CollSessions      = "sessions"
+	CollCustomers     = "customers"
+	CollItems         = "items"
+	CollTransactions  = "transactions"
+	CollAuditLogs     = "audit_logs"
+	CollCreditEntries = "credit_entries"
 )
 
 type DB struct {

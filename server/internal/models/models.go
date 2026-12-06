@@ -97,10 +97,39 @@ type Customer struct {
 	NameKey      string        `bson:"nameKey" json:"-"`
 	Associations []CustomerRef `bson:"associations" json:"associations"`
 	Tags         []string      `bson:"tags" json:"tags"`
-	CreatedAt    time.Time     `bson:"createdAt" json:"createdAt"`
-	CreatedBy    ID            `bson:"createdBy" json:"createdBy"`
-	UpdatedAt    time.Time     `bson:"updatedAt" json:"updatedAt"`
-	UpdatedBy    ID            `bson:"updatedBy" json:"updatedBy"`
+	// CreditBalance is money the shop owes the customer, in the org currency's
+	// minor unit. It is the sum of the customer's credit entries and is
+	// only changed together with one.
+	CreditBalance int64     `bson:"creditBalance" json:"creditBalance"`
+	CreatedAt     time.Time `bson:"createdAt" json:"createdAt"`
+	CreatedBy     ID        `bson:"createdBy" json:"createdBy"`
+	UpdatedAt     time.Time `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy     ID        `bson:"updatedBy" json:"updatedBy"`
+}
+
+// Credit entry kinds.
+const (
+	CreditShortfall = "shortfall" // undelivered goods, credited to the customer
+	CreditApplied   = "applied"   // credit used to pay for a transaction
+	CreditReversal  = "reversal"  // credit given back or taken back when a transaction is deprecated
+	CreditAdjust    = "adjust"    // manual correction
+)
+
+// CreditEntry is one line of a customer's credit ledger. Amount is signed:
+// positive adds credit. Balance is the customer's balance after the entry.
+type CreditEntry struct {
+	ID            ID        `bson:"_id" json:"id"`
+	OrgID         ID        `bson:"orgId" json:"-"`
+	CustomerID    ID        `bson:"customerId" json:"customerId"`
+	Kind          string    `bson:"kind" json:"kind"`
+	Amount        int64     `bson:"amount" json:"amount"`
+	Balance       int64     `bson:"balance" json:"balance"`
+	TxnID         ID        `bson:"txnId,omitempty" json:"txnId,omitempty"`
+	LineID        ID        `bson:"lineId,omitempty" json:"lineId,omitempty"`
+	Reason        string    `bson:"reason,omitempty" json:"reason,omitempty"`
+	CreatedAt     time.Time `bson:"createdAt" json:"createdAt"`
+	CreatedBy     ID        `bson:"createdBy" json:"createdBy"`
+	CreatedByName string    `bson:"createdByName" json:"createdByName"`
 }
 
 func (c *Customer) Ref() CustomerRef {
@@ -139,6 +168,12 @@ const (
 	AuditTransferOwnership = "transfer-ownership"
 	AuditSuspend           = "suspend"
 	AuditReactivate        = "reactivate"
+
+	// Serving and credit.
+	AuditShortRequest = "short-request"
+	AuditShortApprove = "short-approve"
+	AuditShortReject  = "short-reject"
+	AuditCreditAdjust = "credit-adjust"
 
 	EntityCustomer    = "customer"
 	EntityItem        = "item"
@@ -183,38 +218,81 @@ const (
 // immutable snapshot of the item at the time it was added. LineID is stable
 // across edits so fulfillment can target a line without array indexes.
 type LineItem struct {
-	LineID            ID        `bson:"lineId" json:"lineId"`
-	ItemID            ID        `bson:"itemId" json:"itemId"`
-	Name              string    `bson:"name" json:"name"`
-	Price             int64     `bson:"price" json:"price"`
-	Group             string    `bson:"group" json:"group"`
-	Tags              []string  `bson:"tags" json:"tags"`
-	Quantity          int64     `bson:"quantity" json:"quantity"`
-	FulfillmentStatus string    `bson:"fulfillmentStatus" json:"fulfillmentStatus"`
-	UpdatedAt         time.Time `bson:"updatedAt" json:"updatedAt"`
-	UpdatedBy         ID        `bson:"updatedBy" json:"updatedBy"`
-	UpdatedByName     string    `bson:"updatedByName" json:"updatedByName"`
+	LineID            ID       `bson:"lineId" json:"lineId"`
+	ItemID            ID       `bson:"itemId" json:"itemId"`
+	Name              string   `bson:"name" json:"name"`
+	Price             int64    `bson:"price" json:"price"`
+	Group             string   `bson:"group" json:"group"`
+	Tags              []string `bson:"tags" json:"tags"`
+	Quantity          int64    `bson:"quantity" json:"quantity"`
+	FulfillmentStatus string   `bson:"fulfillmentStatus" json:"fulfillmentStatus"`
+	// DeliveredQty is how much has been handed over so far. A line is
+	// FULFILLED once it reaches Quantity. Lines recorded before partial
+	// delivery existed have no DeliveredQty; use Delivered().
+	DeliveredQty int64 `bson:"deliveredQty" json:"deliveredQty"`
+	// ShortQty is the undelivered quantity that was settled as credit.
+	ShortQty int64 `bson:"shortQty" json:"shortQty"`
+	// Shortfall is an open request, from the person serving, to close the
+	// rest of the line as short. A cashier approves or rejects it.
+	Shortfall *Shortfall `bson:"shortfall,omitempty" json:"shortfall,omitempty"`
+	// ShortfallNote is why the last request was rejected.
+	ShortfallNote string    `bson:"shortfallNote,omitempty" json:"shortfallNote,omitempty"`
+	UpdatedAt     time.Time `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy     ID        `bson:"updatedBy" json:"updatedBy"`
+	UpdatedByName string    `bson:"updatedByName" json:"updatedByName"`
+}
+
+// Shortfall asks to close the undelivered rest of a line.
+type Shortfall struct {
+	Qty             int64     `bson:"qty" json:"qty"`
+	Reason          string    `bson:"reason" json:"reason"`
+	RequestedAt     time.Time `bson:"requestedAt" json:"requestedAt"`
+	RequestedBy     ID        `bson:"requestedBy" json:"requestedBy"`
+	RequestedByName string    `bson:"requestedByName" json:"requestedByName"`
+}
+
+// Delivered is the quantity handed over, whichever way the line was recorded.
+func (l LineItem) Delivered() int64 {
+	switch l.FulfillmentStatus {
+	case LineFulfilled:
+		return l.Quantity - l.ShortQty
+	case LineFailed:
+		return 0
+	}
+	return l.DeliveredQty
+}
+
+// Remaining is the quantity still to deliver on a pending line.
+func (l LineItem) Remaining() int64 {
+	if l.FulfillmentStatus != LinePending {
+		return 0
+	}
+	return l.Quantity - l.DeliveredQty
 }
 
 // Transaction is a recorded sale. It is never deleted: deprecating hides it
 // from lists and reports. Version increases on every write and guards edits
 // against lost updates.
 type Transaction struct {
-	ID               ID          `bson:"_id" json:"id"`
-	OrgID            ID          `bson:"orgId" json:"orgId"`
-	Customer         CustomerRef `bson:"customer" json:"customer"`
-	LineItems        []LineItem  `bson:"lineItems" json:"lineItems"`
-	Currency         string      `bson:"currency" json:"currency"`
-	Total            int64       `bson:"total" json:"total"`
-	Deprecated       bool        `bson:"deprecated" json:"deprecated"`
-	DeprecatedReason string      `bson:"deprecatedReason,omitempty" json:"deprecatedReason,omitempty"`
-	DeprecatedAt     *time.Time  `bson:"deprecatedAt,omitempty" json:"deprecatedAt,omitempty"`
-	DeprecatedBy     ID          `bson:"deprecatedBy,omitempty" json:"deprecatedBy,omitempty"`
-	Version          int64       `bson:"version" json:"version"`
-	CreatedAt        time.Time   `bson:"createdAt" json:"createdAt"`
-	CreatedBy        ID          `bson:"createdBy" json:"createdBy"`
-	CreatedByName    string      `bson:"createdByName" json:"createdByName"`
-	UpdatedAt        time.Time   `bson:"updatedAt" json:"updatedAt"`
-	UpdatedBy        ID          `bson:"updatedBy" json:"updatedBy"`
-	UpdatedByName    string      `bson:"updatedByName" json:"updatedByName"`
+	ID        ID          `bson:"_id" json:"id"`
+	OrgID     ID          `bson:"orgId" json:"orgId"`
+	Customer  CustomerRef `bson:"customer" json:"customer"`
+	LineItems []LineItem  `bson:"lineItems" json:"lineItems"`
+	Currency  string      `bson:"currency" json:"currency"`
+	Total     int64       `bson:"total" json:"total"`
+	// CreditApplied is customer credit used to pay part of Total; the
+	// customer paid Total - CreditApplied. Total itself never shrinks:
+	// whatever isn't delivered comes back as credit.
+	CreditApplied    int64      `bson:"creditApplied" json:"creditApplied"`
+	Deprecated       bool       `bson:"deprecated" json:"deprecated"`
+	DeprecatedReason string     `bson:"deprecatedReason,omitempty" json:"deprecatedReason,omitempty"`
+	DeprecatedAt     *time.Time `bson:"deprecatedAt,omitempty" json:"deprecatedAt,omitempty"`
+	DeprecatedBy     ID         `bson:"deprecatedBy,omitempty" json:"deprecatedBy,omitempty"`
+	Version          int64      `bson:"version" json:"version"`
+	CreatedAt        time.Time  `bson:"createdAt" json:"createdAt"`
+	CreatedBy        ID         `bson:"createdBy" json:"createdBy"`
+	CreatedByName    string     `bson:"createdByName" json:"createdByName"`
+	UpdatedAt        time.Time  `bson:"updatedAt" json:"updatedAt"`
+	UpdatedBy        ID         `bson:"updatedBy" json:"updatedBy"`
+	UpdatedByName    string     `bson:"updatedByName" json:"updatedByName"`
 }

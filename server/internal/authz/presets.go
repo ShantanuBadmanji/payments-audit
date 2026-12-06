@@ -7,6 +7,7 @@ const (
 	RoleManager = "Manager"
 	RoleCashier = "Cashier"
 	RoleAuditor = "Auditor"
+	RoleServer  = "Server"
 )
 
 // Preset is a system role that is seeded into every new org.
@@ -39,11 +40,16 @@ func SystemPresets() []Preset {
 		},
 		{
 			Name:        RoleCashier,
-			Description: "Counter staff: find or create customers, record transactions, mark fulfillment",
+			Description: "Billing staff: find or create customers, record sales, hand over orders, settle shortfalls",
 			Permissions: []Permission{
 				OrgRead, CustomersRead, CustomersCreate, ItemsRead,
-				TransactionsRead, TransactionsCreate, TransactionsFulfill,
+				TransactionsRead, TransactionsCreate, TransactionsFulfill, TransactionsServe, TransactionsSettle,
 			},
+		},
+		{
+			Name:        RoleServer,
+			Description: "Delivery staff: see pending orders, record what was delivered, ask to close what can't be",
+			Permissions: []Permission{OrgRead, TransactionsRead, TransactionsServe},
 		},
 		{
 			Name:        RoleAuditor,
