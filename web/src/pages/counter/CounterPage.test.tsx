@@ -149,7 +149,7 @@ describe('CounterPage', () => {
     expect(screen.getByRole('textbox', { name: 'Customer' })).toHaveValue('');
   });
 
-  it('quick-adds a customer who is not on file', async () => {
+  it('opens the add-customer form prefilled for a name not on file, then selects them', async () => {
     const fetchMock = mockCounter({
       'POST /customers': (body) => ({ status: 201, body: makeCustomer({ id: 'c9', ...(body as object) }) }),
     });
@@ -157,8 +157,14 @@ describe('CounterPage', () => {
     await userEvent.type(await screen.findByRole('textbox', { name: 'Customer' }), 'Zed Walker');
     await userEvent.click(await screen.findByRole('option', { name: 'Add “Zed Walker”' }));
 
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('textbox', { name: /Name/ })).toHaveValue('Zed Walker');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add customer' }));
+
+    await waitFor(() => expect(callsTo(fetchMock, 'POST', '/customers')).toHaveLength(1));
+    expect(callsTo(fetchMock, 'POST', '/customers')[0].body).toMatchObject({ displayName: 'Zed Walker' });
     expect(await screen.findByText('Zed Walker')).toBeInTheDocument();
-    expect(callsTo(fetchMock, 'POST', '/customers')[0].body).toEqual({ displayName: 'Zed Walker' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('needs a customer before the sale can be completed', async () => {
