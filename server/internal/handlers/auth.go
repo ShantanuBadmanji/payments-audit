@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/go-chi/chi/v5/middleware"
+
 	"pams/internal/auth"
 	"pams/internal/authz"
 	"pams/internal/httpx"
@@ -96,9 +98,9 @@ func refreshCookie(r *http.Request) string {
 }
 
 func clientMeta(r *http.Request) services.ClientMeta {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
+	ip := middleware.GetClientIP(r.Context()) // set by the router from the connection or our proxy
+	if ip == "" {
+		ip, _, _ = net.SplitHostPort(r.RemoteAddr)
 	}
 	return services.ClientMeta{UserAgent: r.UserAgent(), IP: ip}
 }

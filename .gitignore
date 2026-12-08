@@ -2,6 +2,9 @@
 node_modules/
 dist/
 /server/bin/
+/server/api
+/server/pams-api
+/server/pamsctl
 
 # Local env files (server/.env is also covered by server/.gitignore)
 .env

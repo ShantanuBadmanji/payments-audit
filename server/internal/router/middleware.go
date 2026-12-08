@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -20,12 +21,13 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
-			if r.URL.Path == "/healthz" {
-				return
-			}
 			status := ww.Status()
 			if status == 0 {
 				status = http.StatusOK
+			}
+			// Health checks and the web app's files are noise unless they fail.
+			if !strings.HasPrefix(r.URL.Path, "/api/") && status < 400 {
+				return
 			}
 			level := slog.LevelInfo
 			if status >= 500 {
@@ -37,6 +39,7 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 				slog.Int("status", status),
 				slog.Int("bytes", ww.BytesWritten()),
 				slog.Duration("dur", time.Since(start)),
+				slog.String("ip", middleware.GetClientIP(r.Context())),
 				slog.String("req_id", middleware.GetReqID(r.Context())),
 			)
 		})
@@ -89,13 +92,23 @@ func noStore(next http.Handler) http.Handler {
 	})
 }
 
-// securityHeaders sets conservative defaults on every response.
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "same-origin")
-		next.ServeHTTP(w, r)
-	})
+// securityHeaders sets conservative defaults on every response. The web
+// app's HTML gets its own Content-Security-Policy (see webui); everything
+// else is data that should never be rendered as a page.
+func securityHeaders(hsts bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Referrer-Policy", "same-origin")
+			h.Set("Cross-Origin-Opener-Policy", "same-origin")
+			h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+			if hsts {
+				h.Set("Strict-Transport-Security", "max-age=31536000")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

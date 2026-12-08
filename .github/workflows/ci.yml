@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Tests that need MongoDB run only when the repository has a MONGODB_TEST_URI
+# secret: a cluster where each run creates and drops its own pams_test_* /
+# pams_e2e_* databases. Without it they are skipped, not failed.
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    env:
+      MONGODB_TEST_URI: ${{ secrets.MONGODB_TEST_URI }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Unit tests
+        run: go test ./...
+      - name: Integration tests
+        if: env.MONGODB_TEST_URI != ''
+        run: PAMS_INTEGRATION=1 go test -count=1 ./...
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  # Tests the image that ships: Render builds its own copy from the same
+  # Dockerfile.
+  image:
+    needs: [server, web]
+    runs-on: ubuntu-latest
+    env:
+      MONGODB_URI: ${{ secrets.MONGODB_TEST_URI }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image
+        run: docker build -t pams:ci .
+      - name: Smoke test
+        run: |
+          uid=$(docker run --rm pams:ci id -u)
+          [ "$uid" != 0 ] || { echo "the image runs as root"; exit 1; }
+          if out=$(docker run --rm pams:ci pams-api 2>&1); then echo "pams-api started without config"; exit 1; fi
+          echo "$out" | grep -q "MONGODB_URI is required" || { echo "$out"; exit 1; }
+          docker run --rm pams:ci pamsctl 2>&1 | grep -q "upgrade" || { echo "pamsctl usage missing"; exit 1; }
+
+      # The rest needs the MONGODB_TEST_URI secret.
+      - uses: actions/setup-node@v5
+        if: env.MONGODB_URI != ''
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Start the container
+        if: env.MONGODB_URI != ''
+        run: |
+          docker run -d --name pams -p 8091:8091 \
+            -e MONGODB_URI -e MONGODB_DB=pams_e2e_ci_${{ github.run_id }} \
+            -e APP_PORT=8091 -e COOKIE_SECURE=false -e JWT_SECRET="$(openssl rand -hex 32)" \
+            pams:ci
+          for i in $(seq 1 90); do curl -sf localhost:8091/healthz && exit 0; sleep 2; done
+          docker logs pams; exit 1
+      - name: Browser test against the container
+        if: env.MONGODB_URI != ''
+        working-directory: web
+        env:
+          E2E_BASE_URL: http://localhost:8091
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium && npm run e2e
+      - name: Container logs
+        if: failure() && env.MONGODB_URI != ''
+        run: docker logs pams
+      - name: Clean up
+        if: always() && env.MONGODB_URI != ''
+        run: |
+          docker rm -f pams || true
+          docker run --rm -e MONGODB_URI pams:ci pamsctl purge-test-dbs
+      - uses: actions/upload-artifact@v4
+        if: failure() && env.MONGODB_URI != ''
+        with:
+          name: playwright-report
+          path: web/playwright-report
+          retention-days: 7

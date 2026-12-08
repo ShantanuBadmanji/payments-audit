@@ -23,8 +23,20 @@ type Pinger interface {
 }
 
 type Deps struct {
-	Log          *slog.Logger
-	TrustProxy   bool
+	Log *slog.Logger
+	// ProxyHops is the number of reverse proxies in front of the server
+	// (see config.Config.ProxyHops).
+	ProxyHops int
+	// ClientIPHeader names a header our edge overwrites with the client IP
+	// (see config.Config.ClientIPHeader); exclusive with ProxyHops.
+	ClientIPHeader string
+	// DebugClientIP mounts GET /api/v1/debug/client-ip.
+	DebugClientIP bool
+	// HSTS tells browsers to use HTTPS only; set it when served over HTTPS.
+	HSTS bool
+	// Web serves the web app for every path outside /api; nil when the
+	// binary was built without it (development, where Vite serves it).
+	Web          http.Handler
 	DB           Pinger
 	Tokens       *auth.TokenIssuer
 	Resolver     *authz.Resolver
@@ -46,12 +58,11 @@ type Deps struct {
 func New(d Deps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	if d.TrustProxy {
-		r.Use(middleware.RealIP)
-	}
+	r.Use(clientIP(d.ClientIPHeader, d.ProxyHops))
 	r.Use(requestLogger(d.Log))
 	r.Use(recoverer(d.Log))
-	r.Use(securityHeaders)
+	r.Use(securityHeaders(d.HSTS))
+	r.Use(middleware.Compress(5))
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -72,10 +83,14 @@ func New(d Deps) http.Handler {
 			httpx.Error(w, r, apperr.New(http.StatusMethodNotAllowed, "method not allowed"))
 		})
 
+		if d.DebugClientIP {
+			r.With(limitByIP(30, time.Minute)).Get("/debug/client-ip", debugClientIP)
+		}
+
 		r.Route("/auth", func(r chi.Router) {
-			r.With(httprate.LimitByIP(10, time.Minute)).Post("/signup", d.Auth.Signup)
-			r.With(httprate.LimitByIP(20, time.Minute)).Post("/login", d.Auth.Login)
-			r.With(httprate.LimitByIP(120, time.Minute)).Post("/refresh", d.Auth.Refresh)
+			r.With(limitByIP(10, time.Minute)).Post("/signup", d.Auth.Signup)
+			r.With(limitByIP(20, time.Minute)).Post("/login", d.Auth.Login)
+			r.With(limitByIP(120, time.Minute)).Post("/refresh", d.Auth.Refresh)
 			r.Post("/logout", d.Auth.Logout)
 		})
 
@@ -89,7 +104,7 @@ func New(d Deps) http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(authz.RequireTenant)
 				// Password checks are rate limited against guessing.
-				passwordLimit := httprate.LimitByIP(10, time.Minute)
+				passwordLimit := limitByIP(10, time.Minute)
 				r.With(passwordLimit).Post("/me/password", d.Users.ChangeOwnPassword)
 				r.Route("/org", func(r chi.Router) {
 					r.With(authz.Require(authz.OrgRead)).Get("/", d.Org.Get)
@@ -169,5 +184,65 @@ func New(d Deps) http.Handler {
 			})
 		})
 	})
+
+	if d.Web != nil {
+		noEndpoint := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpx.Error(w, r, apperr.NotFound("no such endpoint"))
+		})
+		r.Handle("/api", noEndpoint)
+		r.Handle("/api/*", noEndpoint)
+		r.Get("/*", d.Web.ServeHTTP)
+		r.Head("/*", d.Web.ServeHTTP)
+	}
 	return r
+}
+
+// clientIP finds the client's address for rate limits and the request log:
+// the connection's own address, or with proxies in front, the entry our
+// nearest proxy added to X-Forwarded-For (entries further left come from the
+// client and can be forged).
+func clientIP(header string, proxyHops int) func(http.Handler) http.Handler {
+	switch {
+	case header != "":
+		return middleware.ClientIPFromHeader(header)
+	case proxyHops > 0:
+		return middleware.ClientIPFromXFFTrustedProxies(proxyHops)
+	default:
+		return middleware.ClientIPFromRemoteAddr
+	}
+}
+
+// debugIPHeaders are the headers proxies commonly use to pass on the client
+// address.
+var debugIPHeaders = []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "True-Client-IP", "CF-Connecting-IP", "CF-Ray"}
+
+// debugClientIP shows how this request's client IP is seen: the connection's
+// address, the forwarding headers as received and the IP the current
+// settings resolve to. It is for choosing TRUST_PROXY or CLIENT_IP_HEADER
+// after a deploy, and is mounted only while DEBUG_CLIENT_IP is on.
+func debugClientIP(w http.ResponseWriter, r *http.Request) {
+	headers := map[string][]string{}
+	for _, h := range debugIPHeaders {
+		if v := r.Header.Values(h); len(v) > 0 {
+			headers[h] = v
+		}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"resolved":   middleware.GetClientIP(r.Context()),
+		"remoteAddr": r.RemoteAddr,
+		"headers":    headers,
+	})
+}
+
+// limitByIP allows n requests per window from one client IP (IPv6 by /64)
+// and answers the rest with a JSON 429 the web app can show.
+func limitByIP(n int, window time.Duration) func(http.Handler) http.Handler {
+	return httprate.Limit(n, window,
+		httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return httprate.CanonicalizeIP(middleware.GetClientIP(r.Context())), nil
+		}),
+		httprate.WithLimitHandler(func(w http.ResponseWriter, r *http.Request) {
+			httpx.Error(w, r, apperr.New(http.StatusTooManyRequests, "too many attempts: wait a minute and try again"))
+		}),
+	)
 }

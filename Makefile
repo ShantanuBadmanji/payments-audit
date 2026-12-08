@@ -1,4 +1,4 @@
-.PHONY: api test test-integration vet indexes upgrade sync-roles seed superadmin purge-test-dbs web web-test web-check web-build check
+.PHONY: api test test-integration vet indexes upgrade sync-roles seed superadmin purge-test-dbs web web-test web-check web-build check build docker e2e
 
 # Run npm with the project's Node version (.nvmrc) when nvm is installed.
 NPM := bash -c 'export NVM_DIR="$$HOME/.nvm"; [ -s "$$NVM_DIR/nvm.sh" ] && . "$$NVM_DIR/nvm.sh" >/dev/null && nvm use >/dev/null; cd web && npm "$$@"' npm
@@ -50,3 +50,16 @@ web-build:
 	$(NPM) run build
 
 check: vet test web-check web-test ## everything that runs without a database
+
+## ---- Production build ----
+
+build: ## one binary serving the API and the web app: server/bin/pams-api
+	$(NPM) run build
+	rm -rf server/internal/webui/dist && cp -r web/dist server/internal/webui/dist
+	cd server && CGO_ENABLED=0 go build -trimpath -tags embedui -o bin/pams-api ./cmd/api
+
+docker: ## build the deployable image (needs Docker)
+	docker build -t pams .
+
+e2e: build ## browser test of the production build against a throwaway pams_e2e_* database
+	$(NPM) run e2e; status=$$?; cd server && go run ./cmd/pamsctl purge-test-dbs >/dev/null; exit $$status

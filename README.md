@@ -41,11 +41,118 @@ cd server && go run ./cmd/pamsctl seed-history -owner owner@demo.pams.local -day
 ```sh
 make check              # Go vet + unit tests, web typecheck + lint + tests; no database needed
 make test-integration   # also runs API flows against MONGODB_TEST_URI
+make e2e                # browser test of the production build (Playwright, Chromium)
 make purge-test-dbs     # empty pams_test_*/pams_e2e_* databases left by interrupted runs
 ```
 
+`make e2e` builds the production binary, starts it on :8091 with a fresh `pams_e2e_*` database
+on the cluster in `MONGODB_URI`, signs up, adds items, sells, serves, checks the day's report
+and export, and signs in again on a deep link. It fails on any browser console error, which
+is how a Content Security Policy that blocks the app would show up. The first time, install
+the browser with `cd web && npx playwright install chromium`.
+
 Integration tests create a uniquely named `pams_test_*` database and remove it by dropping its
 collections, since Atlas application users usually can't run `dropDatabase`.
+
+## Production build
+
+```sh
+make build     # server/bin/pams-api: the API and the web app in one binary
+make docker    # the deployable image (needs Docker)
+```
+
+One process serves the API under `/api` and the web app on every other path, from the same
+origin. There is no CORS, the auth cookies are first-party, and no nginx or Caddy is needed: the
+host terminates TLS. Vite's hashed `/assets/*` are cached for a year; `index.html` is revalidated
+on every load, so a deploy takes effect at the next page load. The app's HTML carries a Content
+Security Policy (scripts, fonts and API calls from this origin only). With `COOKIE_SECURE`
+(the default in production) responses also send HSTS.
+
+To try the production binary locally over plain http:
+
+```sh
+cd server && APP_ENV=production COOKIE_SECURE=false ./bin/pams-api   # http://localhost:8080
+```
+
+The image is built from `Dockerfile` in three stages (web build → Go build with the app
+embedded → Alpine runtime running as a non-root user). It contains `pams-api` (the default
+command) and `pamsctl`.
+
+## Deploy (Render)
+
+`render.yaml` describes one Docker web service:
+- Starter plan, Singapore, one instance.
+- Health check: `/healthz`.
+- `pamsctl upgrade` runs before each deploy. It brings existing data up to date and is safe to
+  rerun.
+
+Render builds the image itself from the Dockerfile on every push to `main`, so no registry is
+needed. Choose the region with care: an existing service can't be moved to another region.
+
+1. **Atlas.**
+   - Create a database user for production with `readWrite` on the `pams` database.
+   - Under Network Access, allow Render's outbound IP addresses for your region (listed in the
+     Render dashboard for the service), or `0.0.0.0/0` with a strong password.
+   - Keep the cluster in the same region as the service (Singapore ↔ AWS `ap-southeast-1`):
+     each request makes several round trips to the database.
+2. **Render.**
+   - New → Blueprint → this repository.
+   - Enter `MONGODB_URI` when asked: the production user's URI, with the `/` before `?`.
+   - `JWT_SECRET` is generated once and kept; changing it signs everyone out.
+3. **First visit.** Open the service URL and sign up: you become the Owner.
+4. **Configure the client IP.** Rate limits key on it. Render's traffic passes through
+   Cloudflare and Render's load balancer before reaching the app, and how many proxies that is
+   isn't documented, so measure it instead of guessing. Until you do, the service trusts no
+   forwarded header: everyone shares the per-IP limits, and nothing a client sends can change
+   its IP. Wrong passwords are still blocked per email address either way.
+   1. Set `DEBUG_CLIENT_IP=true` in Render → Environment (the service restarts).
+   2. Look up your public IP, then open `https://<your-service>/api/v1/debug/client-ip` in a
+      browser. It shows the connection address, the forwarding headers as received, and
+      `resolved`, the IP the app uses now.
+   3. Send forged headers and see what survives:
+      ```sh
+      curl -s https://<your-service>/api/v1/debug/client-ip \
+        -H 'X-Forwarded-For: 203.0.113.9' -H 'CF-Connecting-IP: 203.0.113.9'
+      ```
+   4. Choose one setting:
+      - If `CF-Connecting-IP` shows your real IP both times (the forged value was replaced), set
+        `CLIENT_IP_HEADER=CF-Connecting-IP`.
+      - Otherwise look at `X-Forwarded-For` in the forged request: count the entries to the right
+        of `203.0.113.9`, starting from your real IP, and set `TRUST_PROXY` to that number.
+   5. Check that `resolved` is your IP, both with and without the forged headers. Repeat from a
+      second network, e.g. a phone on mobile data.
+   6. Remove `DEBUG_CLIENT_IP`.
+5. **Custom domain** (optional): Render → Settings → Custom Domains; HTTPS is automatic.
+
+Admin tasks run in Render → Shell, for example `pamsctl create-superadmin -email ops@example.com`.
+
+**Pre-deploy rule.** `pamsctl upgrade` runs while the previous version is still serving, and a
+failure cancels the deploy. Every step must be additive and safe to rerun: the running version
+ignores fields and permissions it doesn't know. Removing or renaming a field takes two deploys:
+first stop using it, then clean it up.
+
+**Scaling out.** Rate limits and sign-in blocks are kept in memory, so the service runs as one
+instance. Move both to a shared store (e.g. Redis) before adding instances.
+
+The free plan works for a trial, but it sleeps after 15 idle minutes (the next request waits
+for it to wake) and has no pre-deploy step or Shell. There, run `pamsctl` from your own machine
+with the production `MONGODB_URI`, e.g. `cd server && MONGODB_URI=... go run ./cmd/pamsctl upgrade`.
+
+## CI
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests:
+
+- **Go:** format, vet and unit tests.
+- **Web:** typecheck, lint, tests and build.
+- **Image:** builds the Docker image and smoke-tests it: it runs as a non-root user,
+  `pams-api` refuses to start without configuration, and `pamsctl` is present.
+- **With a database:** add a `MONGODB_TEST_URI` repository secret: a cluster or user where test
+  runs may create and drop `pams_test_*` / `pams_e2e_*` databases. CI then also runs:
+  - the integration tests;
+  - the browser test against the image itself, running as a container. That is the same
+    artifact Render deploys, built from the same Dockerfile.
+
+  Without the secret those steps are skipped, not failed.
 
 ## Access control
 

@@ -60,6 +60,11 @@ func main() {
 	case "create-superadmin":
 		err = createSuperAdmin(ctx, os.Args[2:])
 	case "upgrade":
+		// Runs before each deploy (Render's pre-deploy step) while the old
+		// version is still serving. Every step must therefore be additive
+		// (the old code ignores unknown fields and permissions) and safe to
+		// rerun. Removing or renaming a field takes two deploys: first stop
+		// using it, then clean it up.
 		err = withDB(ctx, func(d *db.DB) error {
 			if err := syncRoles(ctx, d); err != nil {
 				return err

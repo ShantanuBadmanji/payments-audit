@@ -19,9 +19,19 @@ type Config struct {
 	AccessTTL    time.Duration
 	RefreshTTL   time.Duration
 	CookieSecure bool
-	// TrustProxy makes the server take the client IP from X-Forwarded-For /
-	// X-Real-IP (for rate limiting). Enable only behind a trusted proxy.
-	TrustProxy bool
+	// ProxyHops is how many reverse proxies in front of the server append to
+	// X-Forwarded-For. 0: the client connects directly and its address is
+	// the client IP. N: the client IP is the Nth entry from the right, the
+	// one our own proxies added, so a client can't forge it. Used for rate
+	// limits and the request log.
+	ProxyHops int
+	// ClientIPHeader, when set, names a single header our edge overwrites
+	// on every request (e.g. CF-Connecting-IP); the client IP is read from
+	// it instead. Exclusive with ProxyHops.
+	ClientIPHeader string
+	// DebugClientIP mounts GET /api/v1/debug/client-ip, which shows how the
+	// client IP is seen, for choosing the two settings above. Temporary.
+	DebugClientIP bool
 }
 
 func (c Config) IsProduction() bool { return c.Env == "production" }
@@ -30,7 +40,7 @@ func (c Config) IsProduction() bool { return c.Env == "production" }
 func Load() (Config, error) {
 	c := Config{
 		Env:      getenv("APP_ENV", "development"),
-		Port:     getenv("APP_PORT", "8080"),
+		Port:     getenv("APP_PORT", getenv("PORT", "8080")), // hosts such as Render set PORT
 		MongoURI: os.Getenv("MONGODB_URI"),
 		MongoDB:  getenv("MONGODB_DB", "pams"),
 	}
@@ -55,7 +65,14 @@ func Load() (Config, error) {
 	if c.CookieSecure, err = boolEnv("COOKIE_SECURE", c.IsProduction()); err != nil {
 		errs = append(errs, err)
 	}
-	if c.TrustProxy, err = boolEnv("TRUST_PROXY", false); err != nil {
+	if c.ProxyHops, err = proxyHops(os.Getenv("TRUST_PROXY")); err != nil {
+		errs = append(errs, err)
+	}
+	c.ClientIPHeader = strings.TrimSpace(os.Getenv("CLIENT_IP_HEADER"))
+	if c.ClientIPHeader != "" && c.ProxyHops > 0 {
+		errs = append(errs, errors.New("set either CLIENT_IP_HEADER or TRUST_PROXY, not both"))
+	}
+	if c.DebugClientIP, err = boolEnv("DEBUG_CLIENT_IP", false); err != nil {
 		errs = append(errs, err)
 	}
 	if c.Env != "development" && c.Env != "production" {
@@ -101,6 +118,24 @@ func durationEnv(key string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s must be a positive duration like 15m: %q", key, v)
 	}
 	return d, nil
+}
+
+// proxyHops reads TRUST_PROXY: a number of proxies, or true (one) / false.
+func proxyHops(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, nil
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 5 {
+		return n, nil
+	}
+	if b, err := strconv.ParseBool(v); err == nil {
+		if b {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	return 0, fmt.Errorf("TRUST_PROXY must be the number of proxies in front of the server (0-5), true or false: %q", v)
 }
 
 func boolEnv(key string, def bool) (bool, error) {

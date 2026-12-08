@@ -22,6 +22,7 @@ import (
 	"pams/internal/router"
 	"pams/internal/services"
 	"pams/internal/store"
+	"pams/internal/webui"
 )
 
 func main() {
@@ -64,26 +65,37 @@ func run() error {
 
 	authSvc := services.NewAuthService(d, st, tokens, cfg.RefreshTTL, resolver)
 
+	var web http.Handler
+	if dist := webui.Dist(); dist != nil {
+		if web, err = webui.Handler(dist); err != nil {
+			return err
+		}
+	}
+
 	reports := services.NewReportService(st)
 	handler := router.New(router.Deps{
-		Log:          log,
-		TrustProxy:   cfg.TrustProxy,
-		DB:           d,
-		Tokens:       tokens,
-		Resolver:     resolver,
-		Auth:         &handlers.Auth{Svc: authSvc, Cookies: auth.CookieConfig{Secure: cfg.CookieSecure}},
-		Customers:    &handlers.Customers{Svc: services.NewCustomerService(d, st)},
-		Items:        &handlers.Items{Svc: services.NewItemService(d, st)},
-		Transactions: &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
-		Serving:      &handlers.Serving{Svc: services.NewServingService(d, st)},
-		Credit:       &handlers.Credit{Svc: services.NewCreditService(d, st)},
-		Audit:        &handlers.Audit{Svc: services.NewAuditService(st)},
-		Reports:      &handlers.Reports{Svc: reports},
-		Dashboard:    &handlers.Dashboard{Svc: reports},
-		Users:        &handlers.Users{Svc: services.NewUserService(d, st, resolver)},
-		Roles:        &handlers.Roles{Svc: services.NewRoleService(d, st, resolver)},
-		Org:          &handlers.Org{Svc: services.NewOrgService(d, st, resolver)},
-		Platform:     &handlers.Platform{Svc: services.NewPlatformService(d, st, resolver)},
+		Log:            log,
+		ProxyHops:      cfg.ProxyHops,
+		ClientIPHeader: cfg.ClientIPHeader,
+		DebugClientIP:  cfg.DebugClientIP,
+		HSTS:           cfg.CookieSecure, // secure cookies mean the site is served over HTTPS
+		Web:            web,
+		DB:             d,
+		Tokens:         tokens,
+		Resolver:       resolver,
+		Auth:           &handlers.Auth{Svc: authSvc, Cookies: auth.CookieConfig{Secure: cfg.CookieSecure}},
+		Customers:      &handlers.Customers{Svc: services.NewCustomerService(d, st)},
+		Items:          &handlers.Items{Svc: services.NewItemService(d, st)},
+		Transactions:   &handlers.Transactions{Svc: services.NewTransactionService(d, st)},
+		Serving:        &handlers.Serving{Svc: services.NewServingService(d, st)},
+		Credit:         &handlers.Credit{Svc: services.NewCreditService(d, st)},
+		Audit:          &handlers.Audit{Svc: services.NewAuditService(st)},
+		Reports:        &handlers.Reports{Svc: reports},
+		Dashboard:      &handlers.Dashboard{Svc: reports},
+		Users:          &handlers.Users{Svc: services.NewUserService(d, st, resolver)},
+		Roles:          &handlers.Roles{Svc: services.NewRoleService(d, st, resolver)},
+		Org:            &handlers.Org{Svc: services.NewOrgService(d, st, resolver)},
+		Platform:       &handlers.Platform{Svc: services.NewPlatformService(d, st, resolver)},
 	})
 
 	srv := &http.Server{
@@ -95,9 +107,13 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	if cfg.DebugClientIP {
+		log.Warn("DEBUG_CLIENT_IP is on: GET /api/v1/debug/client-ip shows forwarding headers; turn it off once the client IP is configured")
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", srv.Addr, "env", cfg.Env, "db", cfg.MongoDB)
+		log.Info("listening", "addr", srv.Addr, "env", cfg.Env, "db", cfg.MongoDB, "web_app", web != nil, "proxy_hops", cfg.ProxyHops, "client_ip_header", cfg.ClientIPHeader)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

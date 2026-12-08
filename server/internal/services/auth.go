@@ -6,7 +6,10 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
+	"net/http"
 	"strings"
 	"time"
 
@@ -36,10 +39,21 @@ type AuthService struct {
 	refreshTTL time.Duration
 	cache      SessionInvalidator
 	now        func() time.Time
+	// loginFails blocks an email address after repeated wrong passwords,
+	// whichever addresses the attempts come from.
+	loginFails *auth.Throttle
 }
 
+// Failed sign-ins allowed per email address before it is blocked for the
+// rest of the window.
+const (
+	loginFailMax    = 10
+	loginFailWindow = 15 * time.Minute
+)
+
 func NewAuthService(d *db.DB, st *store.Store, tokens *auth.TokenIssuer, refreshTTL time.Duration, cache SessionInvalidator) *AuthService {
-	return &AuthService{db: d, st: st, tokens: tokens, refreshTTL: refreshTTL, cache: cache, now: time.Now}
+	return &AuthService{db: d, st: st, tokens: tokens, refreshTTL: refreshTTL, cache: cache, now: time.Now,
+		loginFails: auth.NewThrottle(loginFailMax, loginFailWindow)}
 }
 
 type SignupInput struct {
@@ -158,17 +172,27 @@ func (s *AuthService) Signup(ctx context.Context, in SignupInput, meta ClientMet
 }
 
 func (s *AuthService) Login(ctx context.Context, in LoginInput, meta ClientMeta) (*AuthResult, error) {
+	// Unknown addresses are counted too, so a block says nothing about
+	// whether an account exists.
+	if left, blocked := s.loginFails.Blocked(in.Email); blocked {
+		mins := int(math.Ceil(left.Minutes()))
+		return nil, apperr.New(http.StatusTooManyRequests,
+			fmt.Sprintf("too many wrong passwords for this email: try again in %d %s", mins, plural(mins, "minute", "minutes")))
+	}
 	user, err := s.st.Users.ByEmailForLogin(ctx, in.Email)
 	if errors.Is(err, store.ErrNotFound) {
 		auth.CheckPassword("", in.Password) // equalize timing with the found case
+		s.loginFails.Fail(in.Email)
 		return nil, errInvalidCredentials
 	}
 	if err != nil {
 		return nil, err
 	}
 	if !auth.CheckPassword(user.PasswordHash, in.Password) {
+		s.loginFails.Fail(in.Email)
 		return nil, errInvalidCredentials
 	}
+	s.loginFails.Reset(in.Email)
 	if user.Disabled {
 		return nil, apperr.Forbidden("your account is disabled")
 	}

@@ -2,6 +2,7 @@ package router
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -166,6 +167,44 @@ func TestAuthLifecycle(t *testing.T) {
 	}
 	if r := c.do("POST", "/api/v1/auth/refresh", "", map[string]string{auth.RefreshCookie: rt2}); r.code != 401 {
 		t.Fatalf("refresh after logout: %d", r.code)
+	}
+}
+
+// Repeated wrong passwords block that email for a while, even with the
+// right password and from any address; other accounts carry on.
+func TestLoginThrottle(t *testing.T) {
+	c := apiClient{t: t, h: newIntegrationRouter(t)}
+	if r := c.do("POST", "/api/v1/auth/signup", signupBody, nil); r.code != 201 {
+		t.Fatalf("signup: %d %v", r.code, r.body)
+	}
+	attempt := 0
+	login := func(email, password string) resp {
+		attempt++
+		req := httptest.NewRequest("POST", "/api/v1/auth/login",
+			strings.NewReader(fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:4000", attempt) // a new address every time
+		rec := httptest.NewRecorder()
+		c.h.ServeHTTP(rec, req)
+		out := resp{code: rec.Code, body: map[string]any{}}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out.body)
+		return out
+	}
+	for i := range 10 {
+		if r := login("owner@example.com", "wrongwrong1"); r.code != 401 {
+			t.Fatalf("wrong password %d: %d %v", i+1, r.code, r.body)
+		}
+	}
+	r := login("OWNER@example.com", "supersecret1")
+	if msg, _ := r.body["error"].(string); r.code != 429 || !strings.Contains(msg, "try again in 15 minutes") {
+		t.Fatalf("after 10 wrong passwords: %d %v", r.code, r.body)
+	}
+	// An unknown address is counted the same way, so a block reveals nothing.
+	for range 10 {
+		login("ghost@example.com", "wrongwrong1")
+	}
+	if r := login("ghost@example.com", "wrongwrong1"); r.code != 429 || !strings.Contains(fmt.Sprint(r.body["error"]), "this email") {
+		t.Fatalf("unknown email: %d %v", r.code, r.body)
 	}
 }
 
