@@ -52,7 +52,7 @@ func TestPresetMatrix(t *testing.T) {
 		{RoleCashier, TransactionsCreate, true},
 		{RoleCashier, TransactionsFulfill, true},
 		{RoleCashier, CustomersCreate, true},
-		{RoleCashier, CustomersUpdate, false},
+		{RoleCashier, CustomersUpdate, true},
 		{RoleCashier, ItemsDelete, false},
 		{RoleCashier, TransactionsEdit, false},
 		{RoleCashier, ReportsRead, false},

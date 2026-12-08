@@ -40,9 +40,9 @@ func SystemPresets() []Preset {
 		},
 		{
 			Name:        RoleCashier,
-			Description: "Billing staff: find or create customers, record sales, hand over orders, settle shortfalls",
+			Description: "Billing staff: find, create or edit customers, record sales, hand over orders, settle shortfalls",
 			Permissions: []Permission{
-				OrgRead, CustomersRead, CustomersCreate, ItemsRead,
+				OrgRead, CustomersRead, CustomersCreate, CustomersUpdate, ItemsRead,
 				TransactionsRead, TransactionsCreate, TransactionsFulfill, TransactionsServe, TransactionsSettle,
 			},
 		},
