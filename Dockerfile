@@ -26,8 +26,8 @@ ENV CGO_ENABLED=0
 RUN go build -trimpath -tags embedui -ldflags="-s -w" -o /out/pams-api ./cmd/api \
  && go build -trimpath -ldflags="-s -w" -o /out/pamsctl ./cmd/pamsctl
 
-# ---- runtime: a small base with a shell, so Render's pre-deploy step and
-# its web Shell can run pamsctl; the server itself runs as a non-root user ----
+# ---- runtime: a small base with a shell (the start command below needs
+# one); the server runs as a non-root user ----
 FROM alpine:3.22
 RUN adduser -D -H -u 10001 pams
 WORKDIR /app
@@ -36,6 +36,10 @@ ENV APP_ENV=production PATH=/app:$PATH
 # Listens on $APP_PORT, else $PORT (set by Render), else 8080.
 EXPOSE 8080
 USER pams
-# CMD, not ENTRYPOINT: a command given to the container (e.g. `pamsctl
-# upgrade`) replaces the server instead of becoming its arguments.
-CMD ["pams-api"]
+# Bring the data up to date, then start the server. The upgrade is additive
+# and safe to rerun, so running it on every start is fine; if it fails the
+# server never starts, the health check fails and Render keeps the previous
+# version. `exec` makes the server the main process, so it gets Render's
+# SIGTERM and shuts down cleanly.
+# CMD, not ENTRYPOINT, so `docker run pams pamsctl ...` runs just that.
+CMD ["sh", "-c", "pamsctl upgrade && exec pams-api"]

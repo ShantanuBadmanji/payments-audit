@@ -73,8 +73,12 @@ jobs:
         run: |
           uid=$(docker run --rm pams:ci id -u)
           [ "$uid" != 0 ] || { echo "the image runs as root"; exit 1; }
-          if out=$(docker run --rm pams:ci pams-api 2>&1); then echo "pams-api started without config"; exit 1; fi
-          echo "$out" | grep -q "MONGODB_URI is required" || { echo "$out"; exit 1; }
+          # Without configuration both the default start command (upgrade,
+          # then server) and the server alone refuse to start.
+          for cmd in "" pams-api; do
+            if out=$(docker run --rm pams:ci $cmd 2>&1); then echo "started without config: '$cmd'"; exit 1; fi
+            echo "$out" | grep -qE "MONGODB_URI is (required|not set)" || { echo "$out"; exit 1; }
+          done
           docker run --rm pams:ci pamsctl 2>&1 | grep -q "upgrade" || { echo "pamsctl usage missing"; exit 1; }
 
       # The rest needs the MONGODB_TEST_URI secret.

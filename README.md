@@ -75,19 +75,16 @@ cd server && APP_ENV=production COOKIE_SECURE=false ./bin/pams-api   # http://lo
 ```
 
 The image is built from `Dockerfile` in three stages (web build → Go build with the app
-embedded → Alpine runtime running as a non-root user). It contains `pams-api` (the default
-command) and `pamsctl`.
+embedded → Alpine runtime running as a non-root user). It contains `pams-api` and `pamsctl`.
+Its start command runs `pamsctl upgrade` and then the server, so data is brought up to date on
+every start.
 
 ## Deploy (Render)
 
-`render.yaml` describes one Docker web service:
-- Starter plan, Singapore, one instance.
-- Health check: `/healthz`.
-- `pamsctl upgrade` runs before each deploy. It brings existing data up to date and is safe to
-  rerun.
-
-Render builds the image itself from the Dockerfile on every push to `main`, so no registry is
-needed. Choose the region with care: an existing service can't be moved to another region.
+One Docker web service, set up by hand in the Render dashboard. Render builds the image itself
+from the Dockerfile on every push to `main`, so no registry is needed. The container runs
+`pamsctl upgrade` before starting the server (see the upgrade rule below), so no pre-deploy step
+or Shell is needed and the free plan works.
 
 1. **Atlas.**
    - Create a database user for production with `readWrite` on the `pams` database.
@@ -95,10 +92,18 @@ needed. Choose the region with care: an existing service can't be moved to anoth
      Render dashboard for the service), or `0.0.0.0/0` with a strong password.
    - Keep the cluster in the same region as the service (Singapore ↔ AWS `ap-southeast-1`):
      each request makes several round trips to the database.
-2. **Render.**
-   - New → Blueprint → this repository.
-   - Enter `MONGODB_URI` when asked: the production user's URI, with the `/` before `?`.
-   - `JWT_SECRET` is generated once and kept; changing it signs everyone out.
+2. **Render.** New → Web Service → this repository, branch `main`:
+   - Language / runtime: **Docker** (it finds the `Dockerfile` at the root).
+   - Region: **Singapore**, or whichever is nearest your users and Atlas. An existing service
+     can't be moved to another region.
+   - Instance type: **Free** for a trial; a paid type for real use (see below).
+   - Advanced → Health check path: `/healthz`.
+   - Environment:
+     - `APP_ENV=production`
+     - `MONGODB_URI`: the production user's URI, with the `/` before `?`
+     - `MONGODB_DB=pams`
+     - `JWT_SECRET`: generate one with `openssl rand -hex 32`. Changing it later signs
+       everyone out.
 3. **First visit.** Open the service URL and sign up: you become the Owner.
 4. **Configure the client IP.** Rate limits key on it. Render's traffic passes through
    Cloudflare and Render's load balancer before reaching the app, and how many proxies that is
@@ -124,19 +129,27 @@ needed. Choose the region with care: an existing service can't be moved to anoth
    6. Remove `DEBUG_CLIENT_IP`.
 5. **Custom domain** (optional): Render → Settings → Custom Domains; HTTPS is automatic.
 
-Admin tasks run in Render → Shell, for example `pamsctl create-superadmin -email ops@example.com`.
+Other admin tasks, such as `create-superadmin`, run from your own machine against the production
+database. Put both variables on the command; otherwise `pamsctl` falls back to `server/.env`
+and your dev database:
 
-**Pre-deploy rule.** `pamsctl upgrade` runs while the previous version is still serving, and a
-failure cancels the deploy. Every step must be additive and safe to rerun: the running version
+```sh
+cd server
+MONGODB_URI='<production URI>' MONGODB_DB=pams go run ./cmd/pamsctl create-superadmin -email ops@example.com
+```
+
+**Upgrade rule.** `pamsctl upgrade` runs on every container start: on a deploy that's while the
+previous version is still serving. If it fails, the new version never passes the health check and
+Render keeps the previous one. Every step must be additive and safe to rerun: the running version
 ignores fields and permissions it doesn't know. Removing or renaming a field takes two deploys:
 first stop using it, then clean it up.
 
-**Scaling out.** Rate limits and sign-in blocks are kept in memory, so the service runs as one
+**Scaling out.** Rate limits and sign-in blocks are kept in memory, so keep the service at one
 instance. Move both to a shared store (e.g. Redis) before adding instances.
 
-The free plan works for a trial, but it sleeps after 15 idle minutes (the next request waits
-for it to wake) and has no pre-deploy step or Shell. There, run `pamsctl` from your own machine
-with the production `MONGODB_URI`, e.g. `cd server && MONGODB_URI=... go run ./cmd/pamsctl upgrade`.
+**Free vs paid.** The free instance type sleeps after 15 idle minutes, and the next request waits
+about a minute for it to wake: fine for a trial, not for a counter in use. A paid instance type
+stays on.
 
 ## CI
 
