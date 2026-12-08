@@ -1,0 +1,73 @@
+.item {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+  min-height: 76px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--mantine-color-gray-3);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+
+  &:hover {
+    border-color: var(--color-primary);
+    box-shadow: var(--shadow-md);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary-strong);
+    outline-offset: 2px;
+  }
+
+  &:active {
+    transform: translateY(1px);
+  }
+}
+
+/* The right-hand rail keeps the order and the pending queue in view while
+   the catalog scrolls; the queue scrolls inside whatever height is left. */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+
+  @media (min-width: $mantine-breakpoint-md) {
+    position: sticky;
+    top: calc(var(--app-shell-header-height, 60px) + var(--mantine-spacing-md));
+    max-height: calc(100dvh - var(--app-shell-header-height, 60px) - 2 * var(--mantine-spacing-md));
+    /* On short screens the rail scrolls instead of its cards overlapping. */
+    overflow-y: auto;
+  }
+}
+
+.cart {
+  flex: none;
+}
+
+.pending {
+  @media (min-width: $mantine-breakpoint-md) {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    /* Title + scope toggle + a little of the list, so nothing is squashed. */
+    min-height: 240px;
+  }
+
+  /* The title row and scope toggle keep their height; only the list shrinks. */
+  & > :not(.pendingList) {
+    flex-shrink: 0;
+  }
+}
+
+.pendingList {
+  @media (min-width: $mantine-breakpoint-md) {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    /* Room for focus rings at the edges. */
+    padding: 2px;
+    margin: -2px;
+  }
+}
