@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import { useCustomerSearch } from "../api/customers";
 import type { CustomerRef } from "../api/types";
 import { assocHint, toRef } from "../lib/customers";
+import { SEARCH_DEBOUNCE_MS } from "../lib/search";
 import { kebab } from "../lib/slug";
 import { CustomerFormModal } from "../pages/customers/CustomerFormModal";
 
@@ -43,7 +44,7 @@ export function CustomerSelect({
   });
   const inputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
-  const [q] = useDebouncedValue(search.trim(), 150);
+  const [q] = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const results = useCustomerSearch(q);
   const [adding, setAdding] = useState<string | null>(null);
   const matches = q ? (results.data?.items ?? []) : [];

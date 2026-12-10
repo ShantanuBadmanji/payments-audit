@@ -14,6 +14,7 @@ import {
   VisuallyHidden,
 } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
+import { SEARCH_DEBOUNCE_MS } from '../../lib/search';
 import { notifications } from '@mantine/notifications';
 import { IconPencil, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
 import { useState } from 'react';
@@ -31,7 +32,7 @@ export default function ItemsPage() {
   const currency = profile?.org?.currency ?? 'USD';
   const [search, setSearch] = useState('');
   const [group, setGroup] = useState<string | null>(null);
-  const [query] = useDebouncedValue(search.trim(), 250);
+  const [query] = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const list = useItemList({ search: query, group: group ?? '' });
   const facets = useItemFacets();
   const [editing, setEditing] = useState<Item | 'new' | null>(null);

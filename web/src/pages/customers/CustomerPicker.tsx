@@ -3,6 +3,7 @@ import { useDebouncedValue } from '@mantine/hooks';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useCustomerSearch } from '../../api/customers';
 import type { CustomerRef } from '../../api/types';
+import { SEARCH_DEBOUNCE_MS } from '../../lib/search';
 
 // The server already filtered the options by the search text.
 const serverFiltered: OptionsFilter = ({ options }) => options;
@@ -21,7 +22,7 @@ interface CustomerPickerProps {
 /** Multi-select of customers backed by server-side search. */
 export function CustomerPicker({ label, description, value, onChange, excludeId, error, max = 10 }: CustomerPickerProps) {
   const [search, setSearch] = useState('');
-  const [q] = useDebouncedValue(search.trim(), 200);
+  const [q] = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const results = useCustomerSearch(q);
 
   // Every customer seen so far, so selected ids keep their labels and slugs.

@@ -1,5 +1,6 @@
 import { ActionIcon, Anchor, Button, Center, Code, Loader, Stack, Table, Text, TextInput, VisuallyHidden } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
+import { SEARCH_DEBOUNCE_MS } from '../../lib/search';
 import { IconPencil, IconPlus, IconSearch } from '@tabler/icons-react';
 import { useState } from 'react';
 import { useCustomerList } from '../../api/customers';
@@ -18,7 +19,7 @@ export default function CustomersPage() {
   const currency = profile?.org?.currency ?? 'USD';
   const [crediting, setCrediting] = useState<Customer | null>(null);
   const [search, setSearch] = useState('');
-  const [query] = useDebouncedValue(search.trim(), 250);
+  const [query] = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const list = useCustomerList(query);
   const [editing, setEditing] = useState<Customer | 'new' | null>(null);
 

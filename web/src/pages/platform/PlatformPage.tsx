@@ -16,6 +16,7 @@ import {
   VisuallyHidden,
 } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
+import { SEARCH_DEBOUNCE_MS } from '../../lib/search';
 import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconCrown, IconDots, IconPlayerPause, IconPlayerPlay, IconSearch } from '@tabler/icons-react';
 import { useState } from 'react';
@@ -30,7 +31,7 @@ const dateOnly = (iso: string) => new Intl.DateTimeFormat(undefined, { dateStyle
 export default function PlatformPage() {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<OrgFilter['status']>('');
-  const [q] = useDebouncedValue(search.trim(), 250);
+  const [q] = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const orgs = useOrgs({ search: q, status });
   const [statusFor, setStatusFor] = useState<OrgSummary | null>(null);
   const [transferFor, setTransferFor] = useState<OrgSummary | null>(null);
