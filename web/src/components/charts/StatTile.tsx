@@ -4,8 +4,10 @@ import { IconArrowDownRight, IconArrowUpRight, IconMinus } from '@tabler/icons-r
 export interface Comparison {
   current: number;
   previous: number;
-  /** e.g. "previous 7 days" */
+  /** Follows "vs", e.g. "previous 7 days". */
   period: string;
+  /** Follows "None", e.g. "by this time yesterday"; defaults to "in the {period}". */
+  within?: string;
 }
 
 /** A labelled headline number, optionally compared with an earlier period (higher is better). */
@@ -29,11 +31,11 @@ export function StatTile({ label, value, compare, note }: { label: string; value
   );
 }
 
-function Change({ current, previous, period }: Comparison) {
+function Change({ current, previous, period, within = `in the ${period}` }: Comparison) {
   if (previous === 0) {
     return (
       <Text size="xs" c="dimmed" mt={4}>
-        {current === 0 ? `None in the ${period} either` : `None in the ${period}`}
+        {current === 0 ? `None ${within} either` : `None ${within}`}
       </Text>
     );
   }

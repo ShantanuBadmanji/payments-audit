@@ -306,6 +306,12 @@ func TestDashboardIntegration(t *testing.T) {
 		t.Errorf("item groups: %v", groups)
 	}
 
+	r = e.expect(200, "GET", "/api/v1/dashboard/summary?range=today&groupBy=group", "", owner)
+	if cs := currencies(r); len(cs) != 1 || num(cs[0], "transactions") != 1 || num(cs[0], "total") != 600 ||
+		r.body["start"] != r.body["end"] || r.body["previousUntil"] == nil {
+		t.Errorf("today summary: %v", r.body)
+	}
+
 	r = e.expect(200, "GET", "/api/v1/dashboard/chart?range=30d", "", owner)
 	days := subList(subList(r.body, "series")[0], "days")
 	var sum int64

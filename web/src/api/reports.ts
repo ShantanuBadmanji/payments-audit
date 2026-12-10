@@ -69,7 +69,7 @@ export interface ReportParams {
   groupBy: GroupBy;
 }
 
-export type DashboardRange = '7d' | '30d';
+export type DashboardRange = 'today' | '7d' | '30d';
 
 export interface DashboardCurrency extends CurrencySummary {
   previous: Amounts;
@@ -81,6 +81,8 @@ export interface DashboardSummary {
   end: string;
   previousStart: string;
   previousEnd: string;
+  /** For "today": the previous period (yesterday) stops at this time of day. */
+  previousUntil?: string;
   timezone: string;
   groupBy: GroupBy;
   currencies: DashboardCurrency[];
@@ -127,10 +129,11 @@ export function useDashboardSummary(range: DashboardRange, groupBy: GroupBy) {
   });
 }
 
-export function useDashboardChart(range: DashboardRange) {
+export function useDashboardChart(range: DashboardRange, enabled = true) {
   return useQuery({
     queryKey: reportKeys.chart(range),
     queryFn: ({ signal }) => api<DashboardChart>(`/dashboard/chart${query({ range })}`, { signal }),
+    enabled,
     placeholderData: keepPreviousData,
   });
 }

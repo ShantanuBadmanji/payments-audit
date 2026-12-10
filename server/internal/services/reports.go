@@ -170,11 +170,14 @@ type DashboardCurrency struct {
 }
 
 type DashboardSummary struct {
-	Range         string              `json:"range"`
-	Start         string              `json:"start"`
-	End           string              `json:"end"`
-	PreviousStart string              `json:"previousStart"`
-	PreviousEnd   string              `json:"previousEnd"`
+	Range         string `json:"range"`
+	Start         string `json:"start"`
+	End           string `json:"end"`
+	PreviousStart string `json:"previousStart"`
+	PreviousEnd   string `json:"previousEnd"`
+	// PreviousUntil is set when the previous period is cut short to match a
+	// day still in progress ("today" compares with yesterday up to this time).
+	PreviousUntil *time.Time          `json:"previousUntil,omitempty"`
 	Timezone      string              `json:"timezone"`
 	GroupBy       string              `json:"groupBy"`
 	Currencies    []DashboardCurrency `json:"currencies"`
@@ -195,7 +198,7 @@ type DashboardChart struct {
 	Series   []ChartSeries `json:"series"`
 }
 
-var dashboardRanges = map[string]int{"7d": 7, "30d": 30}
+var dashboardRanges = map[string]int{"today": 1, "7d": 7, "30d": 30}
 
 func parseRange(r string) (string, int, error) {
 	if r == "" {
@@ -203,13 +206,14 @@ func parseRange(r string) (string, int, error) {
 	}
 	n, ok := dashboardRanges[r]
 	if !ok {
-		return "", 0, apperr.Invalid(map[string]string{"range": "must be one of: 7d, 30d"})
+		return "", 0, apperr.Invalid(map[string]string{"range": "must be one of: today, 7d, 30d"})
 	}
 	return r, n, nil
 }
 
-// DashboardSummary returns the last 7 or 30 days (including today) per
-// currency, compared with the period before.
+// DashboardSummary returns today, or the last 7 or 30 days (including today),
+// per currency, compared with the period before. Today is compared with
+// yesterday up to the same time of day.
 func (s *ReportService) DashboardSummary(ctx context.Context, orgID models.ID, rangeParam, groupByParam string) (*DashboardSummary, error) {
 	rng, n, err := parseRange(rangeParam)
 	if err != nil {
@@ -224,6 +228,11 @@ func (s *ReportService) DashboardSummary(ctx context.Context, orgID models.ID, r
 		return nil, err
 	}
 	cur, prev := analytics.LastDays(n, loc, s.now())
+	var prevUntil *time.Time
+	if rng == "today" {
+		cur, prev = analytics.SoFarToday(loc, s.now())
+		prevUntil = &prev.To
+	}
 	curRes, err := s.summarize(ctx, orgID, cur, groupBy, false)
 	if err != nil {
 		return nil, err
@@ -239,7 +248,7 @@ func (s *ReportService) DashboardSummary(ctx context.Context, orgID models.ID, r
 
 	out := &DashboardSummary{
 		Range: rng, Start: cur.Start, End: cur.End, PreviousStart: prev.Start, PreviousEnd: prev.End,
-		Timezone: loc.String(), GroupBy: groupBy, Currencies: []DashboardCurrency{}, PendingOrders: pending,
+		PreviousUntil: prevUntil, Timezone: loc.String(), GroupBy: groupBy, Currencies: []DashboardCurrency{}, PendingOrders: pending,
 	}
 	index := map[string]int{}
 	for _, c := range analytics.Assemble(curRes, cur, org.Currency, false) {
@@ -264,7 +273,7 @@ func (s *ReportService) DashboardSummary(ctx context.Context, orgID models.ID, r
 	return out, nil
 }
 
-// DashboardChart returns sales per day for the last 7 or 30 days, one series
+// DashboardChart returns sales per day for the range, one series
 // per currency. With no sales at all it returns a zero series in the org's
 // currency, so the chart still has its time axis.
 func (s *ReportService) DashboardChart(ctx context.Context, orgID models.ID, rangeParam string) (*DashboardChart, error) {

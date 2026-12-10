@@ -54,6 +54,18 @@ func LastDays(n int, loc *time.Location, now time.Time) (cur, prev Period) {
 	return cur, prev
 }
 
+// SoFarToday is today (in loc) and yesterday cut off at the same time of day,
+// so a day still in progress is compared like for like rather than against
+// a whole day.
+func SoFarToday(loc *time.Location, now time.Time) (cur, prev Period) {
+	cur, prev = LastDays(1, loc, now)
+	t := now.In(loc)
+	if cut := time.Date(t.Year(), t.Month(), t.Day()-1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc).UTC(); cut.Before(prev.To) {
+		prev.To = cut
+	}
+	return cur, prev
+}
+
 // Dates lists every calendar day in the period.
 func (p Period) Dates() []string {
 	s, _ := time.Parse(utils.DateLayout, p.Start)

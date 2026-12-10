@@ -42,6 +42,18 @@ func TestLastDaysAndDates(t *testing.T) {
 	}
 }
 
+func TestSoFarToday(t *testing.T) {
+	kolkata, _ := time.LoadLocation("Asia/Kolkata")
+	now := time.Date(2026, 3, 1, 20, 0, 0, 0, time.UTC) // Mar 2, 01:30 in Kolkata
+	cur, prev := SoFarToday(kolkata, now)
+	if cur.Start != "2026-03-02" || cur.End != "2026-03-02" || prev.Start != "2026-03-01" || prev.End != "2026-03-01" {
+		t.Fatalf("cur %s..%s prev %s..%s", cur.Start, cur.End, prev.Start, prev.End)
+	}
+	if want := now.Add(-24 * time.Hour); !prev.To.Equal(want) || !prev.From.Equal(want.Add(-90*time.Minute)) {
+		t.Errorf("prev = [%s, %s), want it to end at %s", prev.From, prev.To, want)
+	}
+}
+
 func TestAssemble(t *testing.T) {
 	p, _ := NewPeriod("2026-03-01", "2026-03-03", time.UTC)
 	res := &store.SummaryResult{

@@ -257,8 +257,8 @@ Administration rules (the server enforces them; the UI explains them):
 | POST | `/api/v1/platform/orgs/{id}/transfer-ownership` | Platform admins. `{newOwnerId}`; recovery when the owner lost access |
 | GET | `/api/v1/reports/daily?date=&groupBy=&format=` | `reports:read`. One day (default today in the org's timezone). `groupBy=item` (default), `group` or `tags`; `format=json` (default) or `xlsx`. Each currency has `payments` (what was paid by each method, with customer credit and unrecorded payments when there are any; they add up to the total) and every row has `paidWith`, the same split for that row |
 | GET | `/api/v1/reports/range?startDate=&endDate=&groupBy=&format=` | `reports:read`. Same for a range of up to 366 days, both dates inclusive |
-| GET | `/api/v1/dashboard/summary?range=7d\|30d&groupBy=` | `dashboard:read`. Totals per currency for the last 7 or 30 days (including today), the period before for comparison, the payment split, a breakdown by item, group or tag, and `pendingOrders` |
-| GET | `/api/v1/dashboard/chart?range=7d\|30d` | `dashboard:read`. Sales per day, one series per currency, with zeros for days without sales |
+| GET | `/api/v1/dashboard/summary?range=today\|7d\|30d&groupBy=` | `dashboard:read`. Totals per currency for today or the last 7 or 30 days (including today), the period before for comparison (for today: yesterday up to the same time, with `previousUntil`), the payment split, a breakdown by item, group or tag, and `pendingOrders` |
+| GET | `/api/v1/dashboard/chart?range=today\|7d\|30d` | `dashboard:read`. Sales per day, one series per currency, with zeros for days without sales |
 
 Every create, update, deprecate and delete writes an `audit_logs` entry (with
 before/after documents and the actor's name) in the same database transaction

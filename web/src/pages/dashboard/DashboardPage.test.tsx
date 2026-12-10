@@ -42,6 +42,30 @@ describe('DashboardPage', () => {
     expect(callsTo(fetchMock, 'GET', '/dashboard/chart').at(-1)!.url.searchParams.get('range')).toBe('30d');
   });
 
+  it('compares today with yesterday up to the same time, without a per-day chart', async () => {
+    const today = makeDashboard({
+      range: 'today',
+      start: '2026-03-08',
+      end: '2026-03-08',
+      previousStart: '2026-03-07',
+      previousEnd: '2026-03-07',
+      previousUntil: '2026-03-07T09:00:00Z', // 14:30 in Kolkata
+    });
+    const fetchMock = mockFetch({
+      'GET /dashboard/summary': (_, url) => ({ status: 200, body: url.searchParams.get('range') === 'today' ? today : makeDashboard() }),
+      'GET /dashboard/chart': () => ({ status: 200, body: { range: '7d', start: '', end: '', timezone: 'Asia/Kolkata', series: [{ currency: 'USD', days: days(7) }] } }),
+    });
+    renderApp(<DashboardPage />, { profile: manager });
+    await screen.findByText('$950.00');
+    await userEvent.click(screen.getByRole('radio', { name: 'Today' }));
+
+    expect(await screen.findAllByText('vs same time yesterday')).toHaveLength(3);
+    expect(screen.getByText(/compared with .* up to (2:30|14:30)/)).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Sales per day' })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: /Sales by/ })).toBeInTheDocument();
+    expect(callsTo(fetchMock, 'GET', '/dashboard/chart').map((c) => c.url.searchParams.get('range'))).not.toContain('today');
+  });
+
   it('offers every chart as a table', async () => {
     mockDashboard();
     renderApp(<DashboardPage />, { profile: manager });
