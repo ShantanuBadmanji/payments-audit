@@ -315,7 +315,7 @@ func TestCatalogAccess(t *testing.T) {
 	e.expect(403, "POST", "/api/v1/items", `{"name":"Cake","price":1,"group":"cake"}`, cashier)
 	e.expect(403, "DELETE", "/api/v1/items/"+item, "", cashier)
 	e.expect(201, "POST", "/api/v1/customers", `{"displayName":"Walk In"}`, cashier)
-	e.expect(403, "PATCH", "/api/v1/customers/"+cust, `{"displayName":"Renamed"}`, cashier)
+	e.expect(200, "PATCH", "/api/v1/customers/"+cust, `{"displayName":"Renamed"}`, cashier)
 
 	e.expect(200, "GET", "/api/v1/customers", "", auditor)
 	e.expect(200, "GET", "/api/v1/items/facets", "", auditor)

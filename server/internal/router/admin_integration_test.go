@@ -96,7 +96,7 @@ func TestUsersIntegration(t *testing.T) {
 
 	// A staff admin with users:manage can't hand out more than they hold,
 	// nor touch anyone who can do more than they can.
-	staffRole := str(e.expect(201, "POST", "/api/v1/roles", `{"name":"Staff admin","permissions":["users:read","users:manage","transactions:read","transactions:create","transactions:fulfill","transactions:serve","transactions:settle","customers:read","customers:create","items:read","org:read"]}`, owner).body, "id")
+	staffRole := str(e.expect(201, "POST", "/api/v1/roles", `{"name":"Staff admin","permissions":["users:read","users:manage","transactions:read","transactions:create","transactions:fulfill","transactions:serve","transactions:settle","customers:read","customers:create","customers:update","items:read","org:read"]}`, owner).body, "id")
 	r = e.expect(201, "POST", "/api/v1/users", fmt.Sprintf(`{"displayName":"Sam Staff","email":"sam@users.test","password":"firstpass12","roleIds":[%q]}`, staffRole), owner)
 	sam := access(e.login("sam@users.test", "firstpass12"))
 	if r := e.expect(403, "POST", "/api/v1/users", fmt.Sprintf(`{"displayName":"Eve","email":"eve@users.test","password":"firstpass12","roleIds":[%q]}`, e.roleID(owner, "Admin")), sam); !strings.Contains(str(r.body, "error"), "users:") && !strings.Contains(str(r.body, "error"), "permissions you do not hold") {
