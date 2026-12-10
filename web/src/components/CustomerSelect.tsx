@@ -1,25 +1,15 @@
-import {
-  Button,
-  Combobox,
-  Group,
-  Loader,
-  Paper,
-  Stack,
-  Text,
-  TextInput,
-  useCombobox,
-} from "@mantine/core";
-import { useDebouncedValue } from "@mantine/hooks";
-import { IconUserPlus } from "@tabler/icons-react";
-import { useEffect, useRef, useState } from "react";
-import { useCustomerSearch } from "../api/customers";
-import type { CustomerRef } from "../api/types";
-import { assocHint, toRef } from "../lib/customers";
-import { SEARCH_DEBOUNCE_MS } from "../lib/search";
-import { kebab } from "../lib/slug";
-import { CustomerFormModal } from "../pages/customers/CustomerFormModal";
+import { Button, Combobox, Group, Loader, Paper, Stack, Text, TextInput, useCombobox } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconUserPlus } from '@tabler/icons-react';
+import { useEffect, useRef, useState } from 'react';
+import { useCustomerSearch } from '../api/customers';
+import type { CustomerRef } from '../api/types';
+import { assocHint, toRef } from '../lib/customers';
+import { SEARCH_DEBOUNCE_MS } from '../lib/search';
+import { kebab } from '../lib/slug';
+import { CustomerFormModal } from '../pages/customers/CustomerFormModal';
 
-const ADD = "__add__";
+const ADD = '__add__';
 
 interface CustomerSelectProps {
   value: CustomerRef | null;
@@ -33,17 +23,10 @@ interface CustomerSelectProps {
  * Single customer picker with server search and inline quick-add. Typing
  * "ali" lists "Alice Smith (assoc of Bob Smith)"; Enter picks the first match.
  */
-export function CustomerSelect({
-  value,
-  onChange,
-  canCreate,
-  autoFocus,
-}: CustomerSelectProps) {
-  const combobox = useCombobox({
-    onDropdownClose: () => combobox.resetSelectedOption(),
-  });
+export function CustomerSelect({ value, onChange, canCreate, autoFocus }: CustomerSelectProps) {
+  const combobox = useCombobox({ onDropdownClose: () => combobox.resetSelectedOption() });
   const inputRef = useRef<HTMLInputElement>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState('');
   const [q] = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const results = useCustomerSearch(q);
   const [adding, setAdding] = useState<string | null>(null);
@@ -70,7 +53,7 @@ export function CustomerSelect({
             size="xs"
             onClick={() => {
               onChange(null);
-              setSearch("");
+              setSearch('');
               requestAnimationFrame(() => inputRef.current?.focus());
             }}
           >
@@ -90,7 +73,7 @@ export function CustomerSelect({
           onClose={() => setAdding(null)}
           onSaved={(c) => {
             onChange(toRef(c));
-            setSearch("");
+            setSearch('');
           }}
         />
       )}
@@ -102,7 +85,7 @@ export function CustomerSelect({
           const c = matches.find((m) => m.id === id);
           if (c) {
             onChange(toRef(c));
-            setSearch("");
+            setSearch('');
           }
         }}
       >
@@ -134,9 +117,7 @@ export function CustomerSelect({
                 )}
               </Combobox.Option>
             ))}
-            {matches.length === 0 && !results.isFetching && (
-              <Combobox.Empty>No matching customers</Combobox.Empty>
-            )}
+            {matches.length === 0 && !results.isFetching && <Combobox.Empty>No matching customers</Combobox.Empty>}
             {canCreate && kebab(typed) && (
               <Combobox.Option value={ADD}>
                 <Group gap="xs" wrap="nowrap">

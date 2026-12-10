@@ -1,23 +1,14 @@
-import {
-  Alert,
-  Button,
-  Group,
-  Modal,
-  Stack,
-  TagsInput,
-  Text,
-  TextInput,
-} from "@mantine/core";
-import { useForm } from "@mantine/form";
-import { notifications } from "@mantine/notifications";
-import { IconAlertCircle } from "@tabler/icons-react";
-import { useState } from "react";
-import { isApiError } from "../../api/client";
-import { useSaveCustomer, type CustomerInput } from "../../api/customers";
-import type { Customer, CustomerRef } from "../../api/types";
-import { applyServerErrors } from "../../lib/forms";
-import { kebab, normalizeTags } from "../../lib/slug";
-import { CustomerPicker } from "./CustomerPicker";
+import { Alert, Button, Group, Modal, Stack, TagsInput, Text, TextInput } from '@mantine/core';
+import { useForm } from '@mantine/form';
+import { notifications } from '@mantine/notifications';
+import { IconAlertCircle } from '@tabler/icons-react';
+import { useState } from 'react';
+import { isApiError } from '../../api/client';
+import { useSaveCustomer, type CustomerInput } from '../../api/customers';
+import type { Customer, CustomerRef } from '../../api/types';
+import { applyServerErrors } from '../../lib/forms';
+import { kebab, normalizeTags } from '../../lib/slug';
+import { CustomerPicker } from './CustomerPicker';
 
 interface Values {
   displayName: string;
@@ -26,7 +17,7 @@ interface Values {
   associations: CustomerRef[];
 }
 
-const FIELDS = ["displayName", "slug", "tags", "associations"];
+const FIELDS = ['displayName', 'slug', 'tags', 'associations'];
 const MAX_NAME = 100;
 
 /** Add (customer = null) or edit a customer. Mount it only while open. */
@@ -48,32 +39,30 @@ export function CustomerFormModal({
   const [suggestion, setSuggestion] = useState<string | null>(null);
   // The slug follows the name until the user types their own (an existing
   // customer whose slug was already customized starts unlinked).
-  const [slugLinked, setSlugLinked] = useState(
-    !customer || customer.slug === kebab(customer.displayName),
-  );
+  const [slugLinked, setSlugLinked] = useState(!customer || customer.slug === kebab(customer.displayName));
 
   const form = useForm<Values>({
     initialValues: {
-      displayName: customer?.displayName ?? initialName ?? "",
-      slug: customer?.slug ?? (initialName ? kebab(initialName) : ""),
+      displayName: customer?.displayName ?? initialName ?? '',
+      slug: customer?.slug ?? (initialName ? kebab(initialName) : ''),
       tags: customer?.tags ?? [],
       associations: customer?.associations ?? [],
     },
     validate: {
       displayName: (v, all) =>
         !v.trim()
-          ? "Enter a name"
+          ? 'Enter a name'
           : v.trim().length > MAX_NAME
             ? `Use at most ${MAX_NAME} characters`
             : !kebab(v) && !kebab(all.slug)
-              ? "Use at least one letter or digit"
+              ? 'Use at least one letter or digit'
               : null,
-      slug: (v) => (v.trim() && !kebab(v) ? "Use letters or digits" : null),
+      slug: (v) => (v.trim() && !kebab(v) ? 'Use letters or digits' : null),
     },
   });
 
-  const nameInput = form.getInputProps("displayName");
-  const slugInput = form.getInputProps("slug");
+  const nameInput = form.getInputProps('displayName');
+  const slugInput = form.getInputProps('slug');
 
   const submit = (v: Values) => {
     setFormError(null);
@@ -88,44 +77,24 @@ export function CustomerFormModal({
       { id: customer?.id, input },
       {
         onSuccess: (saved) => {
-          notifications.show({
-            color: "teal",
-            message: `${customer ? "Saved" : "Added"} ${saved.displayName}`,
-          });
+          notifications.show({ color: 'teal', message: `${customer ? 'Saved' : 'Added'} ${saved.displayName}` });
           onSaved?.(saved);
           onClose();
         },
         onError: (err) => {
-          setFormError(
-            applyServerErrors(form, err, FIELDS, {
-              associationIds: "associations",
-            }),
-          );
-          if (
-            isApiError(err, 409) &&
-            typeof err.details.suggestion === "string"
-          )
-            setSuggestion(err.details.suggestion);
+          setFormError(applyServerErrors(form, err, FIELDS, { associationIds: 'associations' }));
+          if (isApiError(err, 409) && typeof err.details.suggestion === 'string') setSuggestion(err.details.suggestion);
         },
       },
     );
   };
 
   return (
-    <Modal
-      opened
-      onClose={onClose}
-      title={customer ? `Edit ${customer.displayName}` : "Add customer"}
-      size="lg"
-    >
+    <Modal opened onClose={onClose} title={customer ? `Edit ${customer.displayName}` : 'Add customer'} size="lg">
       <form noValidate onSubmit={form.onSubmit(submit)}>
         <Stack>
           {formError && (
-            <Alert
-              color="red"
-              icon={<IconAlertCircle size={18} />}
-              role="alert"
-            >
+            <Alert color="red" icon={<IconAlertCircle size={18} />} role="alert">
               {formError}
             </Alert>
           )}
@@ -136,8 +105,7 @@ export function CustomerFormModal({
             {...nameInput}
             onChange={(e) => {
               nameInput.onChange(e);
-              if (slugLinked)
-                form.setFieldValue("slug", kebab(e.currentTarget.value));
+              if (slugLinked) form.setFieldValue('slug', kebab(e.currentTarget.value));
             }}
           />
           <Stack gap={6}>
@@ -147,13 +115,13 @@ export function CustomerFormModal({
               {...slugInput}
               onChange={(e) => {
                 slugInput.onChange(e);
-                setSlugLinked(e.currentTarget.value === "");
+                setSlugLinked(e.currentTarget.value === '');
                 setSuggestion(null);
               }}
               onBlur={(e) => {
                 slugInput.onBlur?.(e);
                 const k = kebab(form.getValues().slug);
-                if (k) form.setFieldValue("slug", k);
+                if (k) form.setFieldValue('slug', k);
               }}
             />
             {suggestion && (
@@ -163,8 +131,8 @@ export function CustomerFormModal({
                   variant="light"
                   size="compact-sm"
                   onClick={() => {
-                    form.setFieldValue("slug", suggestion);
-                    form.clearFieldError("slug");
+                    form.setFieldValue('slug', suggestion);
+                    form.clearFieldError('slug');
                     setSlugLinked(false);
                     setSuggestion(null);
                   }}
@@ -178,7 +146,7 @@ export function CustomerFormModal({
             label="Associated with"
             description="Family members or references. Search then shows this customer as “assoc of …”."
             value={form.getValues().associations}
-            onChange={(refs) => form.setFieldValue("associations", refs)}
+            onChange={(refs) => form.setFieldValue('associations', refs)}
             excludeId={customer?.id}
             error={form.errors.associations}
           />
@@ -187,14 +155,14 @@ export function CustomerFormModal({
             description="Optional, e.g. vip. Press Enter or comma after each tag."
             maxTags={20}
             clearable
-            {...form.getInputProps("tags")}
+            {...form.getInputProps('tags')}
           />
           <Group justify="flex-end" mt="sm">
             <Button variant="default" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" loading={save.isPending}>
-              {customer ? "Save changes" : "Add customer"}
+              {customer ? 'Save changes' : 'Add customer'}
             </Button>
           </Group>
         </Stack>
